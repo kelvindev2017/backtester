@@ -8958,7 +8958,7 @@ def render_trade_journal():
 # ============================================================
 
 PORTFOLIO_TAB = "Portfolio"
-PORTFOLIO_HOLDING_COLUMNS = ["Ticker", "Weight %", "Note", "Sleeve", "Trend days", "Stand-ins"]
+PORTFOLIO_HOLDING_COLUMNS = ["Ticker", "Weight %", "Note", "Sleeve", "Trend lines", "Stand-ins"]
 PORTFOLIO_SLEEVE_COLUMNS = ["Sleeve", "Weighting", "Vol target %", "Max exposure %"]
 PORTFOLIO_DEFAULT_PRESET = "Two-sleeve low drawdown (study)"
 PORTFOLIO_HISTORY = {"All": None, "20y": 20, "10y": 10, "5y": 5, "3y": 3}
@@ -9006,10 +9006,14 @@ def portfolio_spec_from_tables(holdings, sleeves):
         if pd.isna(weight) or weight <= 0:
             skipped.append(f"{ticker} (no weight)")
             continue
-        trend = pd.to_numeric(row.get("Trend days"), errors="coerce")
+        try:
+            lines = portfolio.parse_trend_lines(row.get("Trend lines"))
+        except ValueError as error:
+            skipped.append(f"{ticker} trend lines ({error}; held without them)")
+            lines = ()
         items.append(portfolio.Holding(
             ticker=ticker, weight=float(weight) / 100, sleeve=str(row.get("Sleeve") or "").strip(),
-            trend_days=int(trend) if pd.notna(trend) and trend > 0 else 0,
+            trend_lines=lines,
             stand_ins=portfolio.parse_stand_ins(row.get("Stand-ins")), note=str(row.get("Note") or "")))
     rules = {}
     for _, row in sleeves.iterrows():
@@ -9047,10 +9051,12 @@ def render_portfolio_tables():
                 help="Share of the portfolio. A sleeve's total share is the sum of its rows; with Inverse "
                      "volatility it is split by volatility instead of these numbers. Under 100% in total leaves "
                      "the rest in cash."),
-            "Trend days": st.column_config.NumberColumn(
-                "Trend days", min_value=0, max_value=400, step=1, format="%d",
-                help="Hold only while the close is above its average of this many trading days; otherwise that "
-                     "share sits in cash. 0 = always held."),
+            "Trend lines": st.column_config.TextColumn(
+                "Trend lines",
+                help="Moving averages in trading days, each owning a slice of the holding; a slice is held while "
+                     "the close is above its line and sits in cash below it. '200' = all on or all off around the "
+                     "200-day line. '20, 50, 100, 200' = 25% per line, so the position steps down as the shorter "
+                     "trends turn first. '50:40, 200:60' = unequal slices. Blank = always held."),
             "Stand-ins": st.column_config.TextColumn(
                 "Stand-ins", help="Tickers whose returns fill the years before this one existed, first that has a "
                                   "price wins, e.g. 'IJS' for AVUV or 'VEU, EFA' for VXUS. Blank = none."),
@@ -9147,6 +9153,26 @@ def portfolio_figure(returns, bench, bench_name, max_dd):
     return fig
 
 
+def portfolio_trend_text(series, lines):
+    """'Above 200-day (+3.2%)' for one line; 'Held 75%: above 50, 100, 200; below 20 (-1.2%)' for several."""
+
+    if not lines:
+        return ""
+    gaps = {}
+    for days, _ in lines:
+        average = series.rolling(days).mean().iloc[-1] if len(series) >= days else np.nan
+        gaps[days] = (series.iloc[-1] / average - 1) * 100 if pd.notna(average) else np.nan
+    if len(lines) == 1:
+        days = lines[0][0]
+        gap = gaps[days]
+        return "" if pd.isna(gap) else f"{'Above' if gap > 0 else 'Below'} {days}-day avg ({gap:+.1f}%)"
+    held = sum(share for days, share in lines if gaps[days] > 0)
+    above = [str(days) for days, _ in lines if gaps[days] > 0]
+    below = [f"{days} ({gaps[days]:+.1f}%)" for days, _ in lines if not gaps[days] > 0]
+    parts = ([f"above {', '.join(above)}"] if above else []) + ([f"below {', '.join(below)}"] if below else [])
+    return f"Held {held * 100:.0f}%: " + "; ".join(parts)
+
+
 def portfolio_weights_table(spec, result, closes, account):
     """What to hold from the next rebalance: target weights decided at the last close, next to what is held now."""
 
@@ -9163,14 +9189,8 @@ def portfolio_weights_table(spec, result, closes, account):
             continue
         price = closes[h.ticker].dropna() if h.ticker in closes else pd.Series(dtype=float)
         price_now = float(price.iloc[-1]) if not price.empty else np.nan
-        trend = ""
-        days = max((x.trend_days for x in spec.holdings if x.ticker == h.ticker), default=0)
-        if days:
-            series = result.prices[h.ticker].dropna()
-            average = series.rolling(days).mean().iloc[-1] if len(series) >= days else np.nan
-            if pd.notna(average):
-                gap = (series.iloc[-1] / average - 1) * 100
-                trend = f"{'Above' if gap > 0 else 'Below'} {days}-day avg ({gap:+.1f}%)"
+        lines = next((x.trend_lines for x in spec.holdings if x.ticker == h.ticker and x.trend_lines), ())
+        trend = portfolio_trend_text(result.prices[h.ticker].dropna(), lines)
         dollars = target[h.ticker] * account
         rows.append({"Ticker": h.ticker, "Note": notes.get(h.ticker, ""), "Sleeve": ", ".join(dict.fromkeys(sleeves_of[h.ticker])),
                      "Target %": target[h.ticker] * 100, "Held now %": held[h.ticker] * 100,
@@ -9186,7 +9206,7 @@ def portfolio_weights_table(spec, result, closes, account):
 def render_portfolio():
     """Portfolio tab: build a mix, see its history against buy & hold and what to hold at the next rebalance."""
 
-    if "portfolio_holdings" not in st.session_state:
+    if "portfolio_holdings" not in st.session_state or "portfolio_sleeves" not in st.session_state:
         st.session_state.setdefault("portfolio_preset", PORTFOLIO_DEFAULT_PRESET)
         load_portfolio_preset()
     for key, value in PORTFOLIO_DEFAULTS.items():

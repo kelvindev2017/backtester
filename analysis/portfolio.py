@@ -7,8 +7,10 @@ before the ticker existed) and a rule per sleeve:
 - Weighting "Fixed": the sleeve's holdings keep the shares typed in.
 - Weighting "Inverse volatility": the sleeve's total share is split by 1 / each holding's recent volatility
   (63-day EWMA), so calmer assets get more (risk parity).
-- Trend filter (per holding, in trading days, 0 = off): the holding is kept only while its close is above its
-  moving average of that many days; otherwise its share sits in cash.
+- Trend lines (per holding): moving averages of N trading days, each owning a slice of the holding. A slice is held
+  while the close is above its line and sits in cash below it. "200" is all on or all off around the 200-day line;
+  "20, 50, 100, 200" holds 25% per line the price is above, so the position steps down as the shorter trends
+  turn first; "50:40, 200:60" gives the lines unequal slices. Blank = always held.
 - Volatility target (per sleeve, % a year, 0 = off): the sleeve is scaled so its recent volatility (20-day EWMA of
   the sleeve as held) is the target, at most "Max exposure" of its share. The rest sits in cash.
 
@@ -37,7 +39,7 @@ class Holding:
     ticker: str
     weight: float                 # share of the portfolio, 0..1
     sleeve: str = ""
-    trend_days: int = 0
+    trend_lines: tuple = ()       # ((days, slice), ...), slices adding up to 1; () = always held
     stand_ins: tuple = ()
     note: str = ""
 
@@ -79,6 +81,61 @@ def parse_stand_ins(text):
     """'IJS, VBR' -> ('IJS', 'VBR')."""
 
     return tuple(part.strip().upper() for part in str(text or "").replace(";", ",").split(",") if part.strip())
+
+
+def parse_trend_lines(text):
+    """'200' -> ((200, 1.0),); '20, 50, 100, 200' -> four lines of 0.25; '50:40, 200:60' -> ((50, 0.4), (200, 0.6)).
+
+    Blank or 0 -> () (always held). Raises ValueError with a readable message on anything else.
+    """
+
+    if text is None or (isinstance(text, float) and np.isnan(text)):
+        return ()
+    if isinstance(text, (int, float, np.integer, np.floating)):
+        text = f"{int(text)}"
+    lines = []
+    for part in str(text).replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        days, _, share = part.partition(":")
+        try:
+            days = int(float(days))
+            share = float(share) if share.strip() else None
+        except ValueError:
+            raise ValueError(f"'{part}' is not a number of days (or days:slice)") from None
+        if days < 0 or days > 1000 or (share is not None and share < 0):
+            raise ValueError(f"'{part}' is out of range")
+        if days > 0:
+            lines.append((days, share))
+    if not lines:
+        return ()
+    given = [share for _, share in lines if share is not None]
+    if given and len(given) != len(lines):
+        raise ValueError("give every line a slice (50:40, 200:60) or none of them")
+    total = sum(given) if given else len(lines)
+    if total <= 0:
+        raise ValueError("the slices add up to 0")
+    return tuple((days, (share if given else 1.0) / total) for days, share in lines)
+
+
+def trend_lines_text(lines):
+    if not lines:
+        return ""
+    equal = all(abs(share - lines[0][1]) < 1e-9 for _, share in lines)
+    return ", ".join(f"{days}" if equal else f"{days}:{share * 100:g}" for days, share in lines)
+
+
+def trend_share(price, lines):
+    """Share of the holding to keep at each close: the sum of the slices whose line the close is above."""
+
+    if not lines:
+        return pd.Series(1.0, index=price.index)
+    kept = pd.Series(0.0, index=price.index)
+    for days, share in lines:
+        above = price > price.rolling(days, min_periods=days).mean()
+        kept += share * above.astype(float)
+    return kept
 
 
 # ------------------------------------------------------------------ prices
@@ -148,7 +205,7 @@ def ewma_vol(returns, span):
 
 
 def warmup_days(spec):
-    days = [h.trend_days for h in spec.holdings]
+    days = [max((d for d, _ in h.trend_lines), default=0) for h in spec.holdings]
     for sleeve in {spec.sleeve_of(h) for h in spec.holdings}:
         rule = spec.rule(sleeve)
         if rule.weighting == "Inverse volatility":
@@ -182,11 +239,10 @@ def target_weights(prices, spec):
             base = base.div(base.sum(axis=1), axis=0)
         else:
             base = pd.DataFrame({i: pd.Series(h.weight / share, index=prices.index) for i, h in enumerate(members)})
-        # Trend filter: kept only while above the average; its part goes to cash.
+        # Trend lines: each slice is kept only while the close is above its line; the rest goes to cash.
         for i, h in enumerate(members):
-            if h.trend_days > 0:
-                above = prices[h.ticker] > prices[h.ticker].rolling(h.trend_days, min_periods=h.trend_days).mean()
-                base[i] = base[i] * above.astype(float)
+            if h.trend_lines:
+                base[i] = base[i] * trend_share(prices[h.ticker], h.trend_lines)
         base = base.fillna(0.0)
         if rule.vol_target > 0:
             book = sum((base[i].shift(1) * returns[h.ticker]).fillna(0) for i, h in enumerate(members))
@@ -336,7 +392,7 @@ def next_rebalance_day(last_day, freq):
 def preset_spec(name, rebalance=None, leverage=None):
     data = PRESETS[name]
     holdings = [Holding(ticker=r["Ticker"], weight=r["Weight %"] / 100, sleeve=r.get("Sleeve", ""),
-                        trend_days=int(r.get("Trend days", 0) or 0), stand_ins=parse_stand_ins(r.get("Stand-ins", "")),
+                        trend_lines=parse_trend_lines(r.get("Trend lines", "")), stand_ins=parse_stand_ins(r.get("Stand-ins", "")),
                         note=r.get("Note", "")) for r in data["holdings"]]
     sleeves = {s["Sleeve"]: SleeveRule(weighting=s["Weighting"], vol_target=s["Vol target %"] / 100,
                                        max_exposure=s["Max exposure %"] / 100) for s in data.get("sleeves", [])}
@@ -348,13 +404,13 @@ def preset_spec(name, rebalance=None, leverage=None):
 
 _TWO_SLEEVE = {
     "holdings": [
-        {"Sleeve": "Nasdaq trend", "Ticker": "QQQ", "Weight %": 50.0, "Trend days": 200, "Stand-ins": "",
+        {"Sleeve": "Nasdaq trend", "Ticker": "QQQ", "Weight %": 50.0, "Trend lines": "200", "Stand-ins": "",
          "Note": "Nasdaq-100"},
-        {"Sleeve": "Risk parity", "Ticker": "SPY", "Weight %": 50 / 3, "Trend days": 100, "Stand-ins": "",
+        {"Sleeve": "Risk parity", "Ticker": "SPY", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
          "Note": "S&P 500"},
-        {"Sleeve": "Risk parity", "Ticker": "TLT", "Weight %": 50 / 3, "Trend days": 100, "Stand-ins": "",
+        {"Sleeve": "Risk parity", "Ticker": "TLT", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
          "Note": "Long Treasuries"},
-        {"Sleeve": "Risk parity", "Ticker": "GLD", "Weight %": 50 / 3, "Trend days": 100, "Stand-ins": "GC=F",
+        {"Sleeve": "Risk parity", "Ticker": "GLD", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "GC=F",
          "Note": "Gold (gold futures before 2004)"},
     ],
     "sleeves": [
@@ -366,11 +422,11 @@ _TWO_SLEEVE = {
 }
 
 _FIVE_ETF = [
-    {"Sleeve": "", "Ticker": "SPYM", "Weight %": 45.0, "Trend days": 0, "Stand-ins": "SPY", "Note": "Base"},
-    {"Sleeve": "", "Ticker": "SPMO", "Weight %": 15.0, "Trend days": 0, "Stand-ins": "MTUM", "Note": "Momentum"},
-    {"Sleeve": "", "Ticker": "AVUV", "Weight %": 20.0, "Trend days": 0, "Stand-ins": "IJS", "Note": "Non-semi/AI"},
-    {"Sleeve": "", "Ticker": "SOXX", "Weight %": 10.0, "Trend days": 0, "Stand-ins": "", "Note": "Semi and AI"},
-    {"Sleeve": "", "Ticker": "VXUS", "Weight %": 10.0, "Trend days": 0, "Stand-ins": "VEU, EFA", "Note": "Non-US"},
+    {"Sleeve": "", "Ticker": "SPYM", "Weight %": 45.0, "Trend lines": "", "Stand-ins": "SPY", "Note": "Base"},
+    {"Sleeve": "", "Ticker": "SPMO", "Weight %": 15.0, "Trend lines": "", "Stand-ins": "MTUM", "Note": "Momentum"},
+    {"Sleeve": "", "Ticker": "AVUV", "Weight %": 20.0, "Trend lines": "", "Stand-ins": "IJS", "Note": "Non-semi/AI"},
+    {"Sleeve": "", "Ticker": "SOXX", "Weight %": 10.0, "Trend lines": "", "Stand-ins": "", "Note": "Semi and AI"},
+    {"Sleeve": "", "Ticker": "VXUS", "Weight %": 10.0, "Trend lines": "", "Stand-ins": "VEU, EFA", "Note": "Non-US"},
 ]
 
 PRESETS = {
@@ -378,11 +434,14 @@ PRESETS = {
     "Two-sleeve low drawdown at 1.5x": {**_TWO_SLEEVE, "leverage": 1.5},
     "5-ETF mix": {"holdings": _FIVE_ETF, "sleeves": [], "rebalance": "Quarterly"},
     "5-ETF mix, each with 200-day trend": {
-        "holdings": [{**row, "Trend days": 200} for row in _FIVE_ETF], "sleeves": [], "rebalance": "Weekly (Friday)",
+        "holdings": [{**row, "Trend lines": "200"} for row in _FIVE_ETF], "sleeves": [], "rebalance": "Weekly (Friday)",
         "band": 0.02},
+    "5-ETF mix, stepped trend (25% per line)": {
+        "holdings": [{**row, "Trend lines": "20, 50, 100, 200"} for row in _FIVE_ETF], "sleeves": [],
+        "rebalance": "Weekly (Friday)", "band": 0.02},
     "60/40 SPY / IEF": {
-        "holdings": [{"Sleeve": "", "Ticker": "SPY", "Weight %": 60.0, "Trend days": 0, "Stand-ins": "", "Note": "S&P 500"},
-                     {"Sleeve": "", "Ticker": "IEF", "Weight %": 40.0, "Trend days": 0, "Stand-ins": "",
+        "holdings": [{"Sleeve": "", "Ticker": "SPY", "Weight %": 60.0, "Trend lines": "", "Stand-ins": "", "Note": "S&P 500"},
+                     {"Sleeve": "", "Ticker": "IEF", "Weight %": 40.0, "Trend lines": "", "Stand-ins": "",
                       "Note": "7-10y Treasuries"}],
         "sleeves": [], "rebalance": "Monthly"},
 }
