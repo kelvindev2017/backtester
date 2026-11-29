@@ -7716,27 +7716,6 @@ def current_param_values(s, space):
     return {param.key: values[param.key] for param in space.params}
 
 
-def pyramid_comparison(pyramid_df, full_df, account_size, pyramid_costs, pyramid_orders, full_costs, full_orders):
-    """Return, drawdown, exposure and costs of the pyramid and of entering all at once on the same signals."""
-
-    rows = []
-    for label, frame, costs, orders in [(pyramid.SIZING_PYRAMID, pyramid_df, pyramid_costs, pyramid_orders),
-                                        (pyramid.SIZING_FULL, full_df, full_costs, full_orders)]:
-        equity = frame["Equity"]
-        years = max((equity.index[-1] - equity.index[0]).days / 365.25, 1e-9)
-        in_trade = frame["Position"].gt(0)
-        rows.append({
-            "Entry": label,
-            "Total return": f"{(equity.iloc[-1] / float(account_size) - 1) * 100:.1f}%",
-            "Per year": f"{((equity.iloc[-1] / float(account_size)) ** (1 / years) - 1) * 100:.1f}%",
-            "Max drawdown": f"{(equity / equity.cummax() - 1).min() * 100:.1f}%",
-            "Avg invested (in trades)": f"{frame.loc[in_trade, 'Position'].mean() * 100:.0f}%" if in_trade.any() else "-",
-            "Orders": orders,
-            "Costs": f"${costs:,.0f}",
-        })
-    return pd.DataFrame(rows)
-
-
 def render_backtest(s):
     """Moving-average / signal-rule backtest of the chosen ticker with EPS, fundamentals, P/E and benchmark panels."""
 
@@ -7873,15 +7852,9 @@ def render_backtest(s):
                 + " Full position."
             )
     pyramid_on = setup != "opening_bar" and getattr(s, "sizing", pyramid.SIZING_FULL) == pyramid.SIZING_PYRAMID
-    all_at_once = None
     if pyramid_on:
         rule_text = rule_text.replace(" Full position.", "")
         rule_text += "\n\n**Entry:** " + pyramid.describe(s.pyramid_first_pct, s.pyramid_add_pct, s.pyramid_step_pct)
-        # The same signals entered all at once, to see what the pyramid changes.
-        full_s = SimpleNamespace(**{**vars(s), "sizing": pyramid.SIZING_FULL})
-        all_at_once = run_rule_positions(df, buy_condition, sell_condition, full_s)
-        all_at_once["Equity"], full_costs, full_orders = equity_with_costs(
-            all_at_once, account_size, s.commission_plan, s.slippage)
     if setup != "opening_bar":
         df = run_rule_positions(df, buy_condition, sell_condition, s)
 
@@ -7909,10 +7882,6 @@ def render_backtest(s):
     else:
         metric_col3.metric("Positive Active Bars", f"{positive_active_bars:.1f}%")
     st.info(rule_text)
-    if all_at_once is not None:
-        st.markdown("**Pyramid vs all at once** (same signals and exits)")
-        st.dataframe(pyramid_comparison(df, all_at_once, account_size, total_costs, orders, full_costs, full_orders),
-                     hide_index=True, use_container_width=True)
     if setup != "opening_bar":
         with st.expander("Optimization"):
             render_optimizer(price_df, s)
@@ -8228,11 +8197,6 @@ def render_backtest(s):
             hovertemplate="Strategy Equity<br>Date: %{x|%Y-%m-%d}<br>Equity: $%{y:,.2f}<extra></extra>",
         ), row=2, col=1
     )
-    if all_at_once is not None:
-        fig.add_trace(go.Scatter(
-            x=all_at_once.index, y=all_at_once["Equity"], name="All at once", line=dict(color="gray", width=1.5, dash="dot"),
-            hovertemplate="All at once<br>Date: %{x|%Y-%m-%d}<br>Equity: $%{y:,.2f}<extra></extra>",
-        ), row=2, col=1)
 
     # Row 3: drawdown
     fig.add_trace(
