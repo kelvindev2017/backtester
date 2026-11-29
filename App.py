@@ -7716,27 +7716,6 @@ def current_param_values(s, space):
     return {param.key: values[param.key] for param in space.params}
 
 
-def pyramid_comparison(pyramid_df, full_df, account_size, pyramid_costs, pyramid_orders, full_costs, full_orders):
-    """Return, drawdown, exposure and costs of the pyramid and of entering all at once on the same signals."""
-
-    rows = []
-    for label, frame, costs, orders in [(pyramid.SIZING_PYRAMID, pyramid_df, pyramid_costs, pyramid_orders),
-                                        (pyramid.SIZING_FULL, full_df, full_costs, full_orders)]:
-        equity = frame["Equity"]
-        years = max((equity.index[-1] - equity.index[0]).days / 365.25, 1e-9)
-        in_trade = frame["Position"].gt(0)
-        rows.append({
-            "Entry": label,
-            "Total return": f"{(equity.iloc[-1] / float(account_size) - 1) * 100:.1f}%",
-            "Per year": f"{((equity.iloc[-1] / float(account_size)) ** (1 / years) - 1) * 100:.1f}%",
-            "Max drawdown": f"{(equity / equity.cummax() - 1).min() * 100:.1f}%",
-            "Avg invested (in trades)": f"{frame.loc[in_trade, 'Position'].mean() * 100:.0f}%" if in_trade.any() else "-",
-            "Orders": orders,
-            "Costs": f"${costs:,.0f}",
-        })
-    return pd.DataFrame(rows)
-
-
 def render_backtest(s):
     """Moving-average / signal-rule backtest of the chosen ticker with EPS, fundamentals, P/E and benchmark panels."""
 
@@ -7873,15 +7852,9 @@ def render_backtest(s):
                 + " Full position."
             )
     pyramid_on = setup != "opening_bar" and getattr(s, "sizing", pyramid.SIZING_FULL) == pyramid.SIZING_PYRAMID
-    all_at_once = None
     if pyramid_on:
         rule_text = rule_text.replace(" Full position.", "")
         rule_text += "\n\n**Entry:** " + pyramid.describe(s.pyramid_first_pct, s.pyramid_add_pct, s.pyramid_step_pct)
-        # The same signals entered all at once, to see what the pyramid changes.
-        full_s = SimpleNamespace(**{**vars(s), "sizing": pyramid.SIZING_FULL})
-        all_at_once = run_rule_positions(df, buy_condition, sell_condition, full_s)
-        all_at_once["Equity"], full_costs, full_orders = equity_with_costs(
-            all_at_once, account_size, s.commission_plan, s.slippage)
     if setup != "opening_bar":
         df = run_rule_positions(df, buy_condition, sell_condition, s)
 
@@ -7909,10 +7882,6 @@ def render_backtest(s):
     else:
         metric_col3.metric("Positive Active Bars", f"{positive_active_bars:.1f}%")
     st.info(rule_text)
-    if all_at_once is not None:
-        st.markdown("**Pyramid vs all at once** (same signals and exits)")
-        st.dataframe(pyramid_comparison(df, all_at_once, account_size, total_costs, orders, full_costs, full_orders),
-                     hide_index=True, use_container_width=True)
     if setup != "opening_bar":
         with st.expander("Optimization"):
             render_optimizer(price_df, s)
@@ -8228,11 +8197,6 @@ def render_backtest(s):
             hovertemplate="Strategy Equity<br>Date: %{x|%Y-%m-%d}<br>Equity: $%{y:,.2f}<extra></extra>",
         ), row=2, col=1
     )
-    if all_at_once is not None:
-        fig.add_trace(go.Scatter(
-            x=all_at_once.index, y=all_at_once["Equity"], name="All at once", line=dict(color="gray", width=1.5, dash="dot"),
-            hovertemplate="All at once<br>Date: %{x|%Y-%m-%d}<br>Equity: $%{y:,.2f}<extra></extra>",
-        ), row=2, col=1)
 
     # Row 3: drawdown
     fig.add_trace(
@@ -9095,15 +9059,7 @@ PORTFOLIO_DEFAULT_PRESET = "Low drawdown (study): QQQ trend + risk parity"
 PORTFOLIO_HISTORY = {"All": None, "20y": 20, "10y": 10, "5y": 5, "3y": 3}
 PORTFOLIO_DEFAULTS = {"portfolio_cost": 0.1, "portfolio_history": "All", "portfolio_benchmark": "SPY",
                       "portfolio_account": 100_000, "portfolio_target_return": 10.0, "portfolio_target_dd": 10.0,
-                      "portfolio_target_year_dd": 15.0,
-                      "portfolio_pyramid_first": 25.0, "portfolio_pyramid_add": 25.0, "portfolio_pyramid_step": 5.0}
-
-
-def portfolio_pyramid_steps():
-    """(first %, each add %, add every +%) for the rows sized "Pyramid (Livermore)"."""
-
-    return tuple(float(st.session_state.get(key, PORTFOLIO_DEFAULTS[key]))
-                 for key in ("portfolio_pyramid_first", "portfolio_pyramid_add", "portfolio_pyramid_step"))
+                      "portfolio_target_year_dd": 15.0}
 
 
 def portfolio_version():
@@ -9130,7 +9086,7 @@ def portfolio_spec_from_table(holdings):
         rows, rebalance=portfolio.REBALANCE_CHOICES[st.session_state.get("portfolio_rebalance", "Weekly (Friday)")],
         leverage=float(st.session_state.get("portfolio_leverage", 1.0)),
         cost=float(st.session_state.get("portfolio_cost", 0.1)) / 100,
-        band=float(st.session_state.get("portfolio_band", 0.0)) / 100, pyramid=portfolio_pyramid_steps())
+        band=float(st.session_state.get("portfolio_band", 0.0)) / 100)
 
 
 def render_portfolio_table():
@@ -9155,13 +9111,23 @@ def render_portfolio_table():
                      "weights add up to the group's share, which is split by 1 / each one's volatility (63-day), so "
                      "calmer assets get more (risk parity). Pyramid (Livermore): the Weight % built in steps each "
                      "time a trend line turns the holding on, adding only above that day's close (needs Trend "
-                     "lines; step sizes in the settings)."),
+                     "lines; set its First buy %, Each add % and Add every +% in this row)."),
             "Trend lines": st.column_config.TextColumn(
                 "Trend lines",
                 help="Moving averages in trading days, each owning a slice of the holding; a slice is held while "
                      "the close is above its line and sits in cash below it. '200' = all on or all off around the "
                      "200-day line. '20, 50, 100, 200' = 25% per line, so the position steps down as the shorter "
                      "trends turn first. '50:40, 200:60' = unequal slices. Blank = always held."),
+            "First buy %": st.column_config.NumberColumn(
+                "First buy %", min_value=5.0, max_value=100.0, format="%.0f",
+                help="Pyramid rows: share of the Weight % bought when the trend turns on. Blank = 25."),
+            "Each add %": st.column_config.NumberColumn(
+                "Each add %", min_value=5.0, max_value=100.0, format="%.0f",
+                help="Pyramid rows: share of the Weight % added at each step, until full. Blank = 25."),
+            "Add every +%": st.column_config.NumberColumn(
+                "Add every +%", min_value=0.5, max_value=50.0, format="%.1f",
+                help="Pyramid rows: gain above the close on the day the trend turned on, for each add "
+                     "(1st at +step, 2nd at +2 x step, ...). Never adds below it. Blank = 5."),
             "Vola target %": st.column_config.NumberColumn(
                 "Vola target %", min_value=0.0, max_value=100.0, format="%.1f",
                 help="Scale the holding so its recent volatility (20-day) is this much a year; the rest sits in cash. "
@@ -9174,6 +9140,11 @@ def render_portfolio_table():
                                   "price wins, e.g. 'IJS' for AVUV or 'VEU, EFA' for VXUS. Blank = none."),
         })
     edited = pd.DataFrame(edited, columns=portfolio.COLUMNS).reset_index(drop=True)
+    # A row switched to Pyramid shows the default steps, ready to change.
+    on_pyramid = edited["Sizing"].eq(portfolio.PYRAMID)
+    for column, default in zip(portfolio.PYRAMID_COLUMNS, portfolio.PYRAMID_DEFAULTS):
+        edited[column] = pd.to_numeric(edited[column], errors="coerce").astype(float)
+        edited.loc[on_pyramid & edited[column].isna(), column] = default
     if not edited.equals(holdings.reset_index(drop=True)):
         st.session_state["portfolio_holdings"] = edited
         st.session_state["portfolio_version"] = portfolio_version() + 1
@@ -9309,19 +9280,6 @@ def render_portfolio():
                         key="portfolio_band",
                         help="0 = always trade back to the targets on rebalance days. 2 trades only when some "
                              "holding is more than 2 points away from its target.")
-        table = st.session_state.get("portfolio_holdings")
-        if table is not None and "Sizing" in table and table["Sizing"].eq(portfolio.PYRAMID).any():
-            st.markdown("**Pyramid (Livermore) rows**")
-            columns = st.columns(3)
-            columns[0].number_input("First buy %", 5.0, 100.0, step=5.0, key="portfolio_pyramid_first",
-                                    help="Share of the holding's weight bought when its trend turns on.")
-            columns[1].number_input("Each add %", 5.0, 100.0, step=5.0, key="portfolio_pyramid_add",
-                                    help="Share of the weight added at each step, until the full weight.")
-            columns[2].number_input("Add every +%", 0.5, 50.0, step=0.5, key="portfolio_pyramid_step",
-                                    help="Gain above the close on the day the trend turned on, for each add.")
-            st.caption(pyramid.describe(*portfolio_pyramid_steps()).replace("position", "weight")
-                       .replace("at the signal", "when the trend turns on")
-                       .replace("The exit sells everything.", "All of it is sold when every trend line is off."))
         st.select_slider("History", list(PORTFOLIO_HISTORY), key="portfolio_history")
         st.text_input("Compare with (buy & hold)", key="portfolio_benchmark")
         st.number_input("Account size ($)", 0, 100_000_000, step=10_000, key="portfolio_account")
@@ -9376,11 +9334,6 @@ def render_portfolio():
         if returns.index[0] < cut - pd.Timedelta(days=180):
             periods[f"Portfolio, last {span}y"] = returns.loc[cut:]
             periods[f"{bench_name}, last {span}y"] = bench.loc[cut:]
-    if spec.pyramid:
-        # The same mix with the pyramid rows entering their full weight when the trend turns on.
-        plain = run_portfolio(dataclasses.replace(spec, pyramid=()), closes, cash, start=start).returns
-        periods = {"Portfolio": returns, "All at once": plain.reindex(returns.index).fillna(0.0),
-                   **{k: v for k, v in periods.items() if k != "Portfolio"}}
     table = portfolio_stats_table(periods, targets)
     st.dataframe(table.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
                  column_config={"": st.column_config.TextColumn("", pinned=True)})
@@ -9490,7 +9443,7 @@ def render_portfolio_robustness(spec, result, bench, bench_name, cash, targets):
 def portfolio_signature(spec, start):
     return json.dumps([dataclasses.asdict(h) for h in spec.holdings] + [
         {k: dataclasses.asdict(v) for k, v in spec.sleeves.items()}, spec.rebalance, spec.leverage, spec.cost,
-        spec.band, list(spec.pyramid), str(start)], default=str)
+        spec.band, str(start)], default=str)
 
 
 def render_portfolio_tuning(spec, result, closes, cash, targets, start):
