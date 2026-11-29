@@ -114,3 +114,27 @@ def test_stepped_trend_sizes_down_line_by_line():
     steps = kept.iloc[300:].round(6).drop_duplicates().tolist()
     assert steps == [1.0, pytest.approx(2 / 3), pytest.approx(1 / 3), 0.0]
     assert pf.trend_share(price, pf.parse_trend_lines("50:40, 200:60")).iloc[-1] == 0.0
+
+
+def test_one_table_rows_build_the_study_strategy():
+    spec = pf.preset_spec("Low drawdown (study): QQQ trend + risk parity")
+    qqq = next(h for h in spec.holdings if h.ticker == "QQQ")
+    assert spec.rule(qqq.sleeve).vol_target == 0.10 and spec.rule(qqq.sleeve).weighting == "Fixed"
+    group = {h.sleeve for h in spec.holdings if h.ticker != "QQQ"}
+    assert group == {pf.INVERSE_GROUP} and spec.rule(pf.INVERSE_GROUP).weighting == pf.INVERSE_GROUP
+
+
+def test_fixed_rows_are_separate_and_inverse_rows_share_a_target():
+    rows = [{"Ticker": "A", "Weight %": 30, "Vol target %": 10},
+            {"Ticker": "A", "Weight %": 20},
+            {"Ticker": "B", "Weight %": 25, "Weighting": "Inverse volatility"},
+            {"Ticker": "C", "Weight %": 25, "Weighting": "Inverse volatility", "Vol target %": 8, "Max exposure %": 150},
+            {"Ticker": "D", "Weight %": 0},
+            {"Ticker": "E", "Weight %": 5, "Trend lines": "abc"}]
+    spec, notes = pf.spec_from_rows(rows)
+    a1, a2 = [h for h in spec.holdings if h.ticker == "A"]
+    assert a1.sleeve != a2.sleeve and spec.rule(a1.sleeve).vol_target == 0.10 and spec.rule(a2.sleeve).vol_target == 0
+    group = spec.rule(pf.INVERSE_GROUP)
+    assert group.vol_target == 0.08 and group.max_exposure == 1.5
+    assert any("D" in n for n in notes) and any("E trend lines" in n for n in notes)
+    assert [h.ticker for h in spec.holdings] == ["A", "A", "B", "C", "E"]

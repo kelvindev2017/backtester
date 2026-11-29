@@ -7,6 +7,9 @@ before the ticker existed) and a rule per sleeve:
 - Weighting "Fixed": the sleeve's holdings keep the shares typed in.
 - Weighting "Inverse volatility": the sleeve's total share is split by 1 / each holding's recent volatility
   (63-day EWMA), so calmer assets get more (risk parity).
+
+In the app the table has no sleeves: each Fixed row is its own sleeve and all Inverse volatility rows form one
+(spec_from_rows).
 - Trend lines (per holding): moving averages of N trading days, each owning a slice of the holding. A slice is held
   while the close is above its line and sits in cash below it. "200" is all on or all off around the 200-day line;
   "20, 50, 100, 200" holds 25% per line the price is above, so the position steps down as the shorter trends
@@ -389,59 +392,102 @@ def next_rebalance_day(last_day, freq):
 
 
 # ------------------------------------------------------------------ presets
+COLUMNS = ["Ticker", "Weight %", "Note", "Weighting", "Trend lines", "Vol target %", "Max exposure %", "Stand-ins"]
+INVERSE_GROUP = "Inverse volatility"
+
+
+def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
+    """A PortfolioSpec from one table of holdings (dicts with COLUMNS), and the rows left out or changed, and why.
+
+    A "Fixed" row is a holding on its own: its weight as typed, its own volatility target. All "Inverse volatility"
+    rows form one group: their weights add up to the group's share, which is split by 1 / each one's volatility;
+    the group shares one volatility target (the first one given on those rows).
+    """
+
+    holdings, sleeves, notes = [], {}, []
+    for i, row in enumerate(rows):
+        ticker = str(row.get("Ticker") or "").strip().upper()
+        if not ticker:
+            continue
+        weight = pd.to_numeric(row.get("Weight %"), errors="coerce")
+        if pd.isna(weight) or weight <= 0:
+            notes.append(f"{ticker} (no weight)")
+            continue
+        try:
+            lines = parse_trend_lines(row.get("Trend lines"))
+        except ValueError as error:
+            notes.append(f"{ticker} trend lines ({error}; held without them)")
+            lines = ()
+        target = pd.to_numeric(row.get("Vol target %"), errors="coerce")
+        cap = pd.to_numeric(row.get("Max exposure %"), errors="coerce")
+        rule = SleeveRule(vol_target=float(target) / 100 if pd.notna(target) and target > 0 else 0.0,
+                          max_exposure=float(cap) / 100 if pd.notna(cap) and cap > 0 else 1.0)
+        if row.get("Weighting") == INVERSE_GROUP:
+            sleeve = INVERSE_GROUP
+            group = sleeves.setdefault(sleeve, SleeveRule(weighting=INVERSE_GROUP))
+            if rule.vol_target > 0 and group.vol_target == 0:
+                group.vol_target, group.max_exposure = rule.vol_target, rule.max_exposure
+        else:
+            sleeve = f"#{i}"
+            sleeves[sleeve] = rule
+        holdings.append(Holding(ticker=ticker, weight=float(weight) / 100, sleeve=sleeve, trend_lines=lines,
+                                stand_ins=parse_stand_ins(row.get("Stand-ins")), note=str(row.get("Note") or "")))
+    spec = PortfolioSpec(holdings=holdings, sleeves=sleeves, rebalance=rebalance, leverage=leverage, cost=cost,
+                         band=band)
+    return spec, notes
+
+
+def preset_rows(name):
+    """A preset's holdings as table rows, every column filled."""
+
+    blank = {"Weighting": "Fixed", "Trend lines": "", "Vol target %": 0.0, "Max exposure %": 100.0, "Stand-ins": "",
+             "Note": ""}
+    return [{column: {**blank, **row}[column] for column in COLUMNS} for row in PRESETS[name]["holdings"]]
+
+
 def preset_spec(name, rebalance=None, leverage=None):
     data = PRESETS[name]
-    holdings = [Holding(ticker=r["Ticker"], weight=r["Weight %"] / 100, sleeve=r.get("Sleeve", ""),
-                        trend_lines=parse_trend_lines(r.get("Trend lines", "")), stand_ins=parse_stand_ins(r.get("Stand-ins", "")),
-                        note=r.get("Note", "")) for r in data["holdings"]]
-    sleeves = {s["Sleeve"]: SleeveRule(weighting=s["Weighting"], vol_target=s["Vol target %"] / 100,
-                                       max_exposure=s["Max exposure %"] / 100) for s in data.get("sleeves", [])}
-    return PortfolioSpec(holdings=holdings, sleeves=sleeves,
-                         rebalance=REBALANCE_CHOICES[rebalance or data["rebalance"]],
-                         leverage=leverage if leverage is not None else data.get("leverage", 1.0),
-                         band=data.get("band", 0.0))
+    spec, _ = spec_from_rows(preset_rows(name), rebalance=REBALANCE_CHOICES[rebalance or data["rebalance"]],
+                             leverage=leverage if leverage is not None else data.get("leverage", 1.0),
+                             band=data.get("band", 0.0))
+    return spec
 
 
 _TWO_SLEEVE = {
     "holdings": [
-        {"Sleeve": "Nasdaq trend", "Ticker": "QQQ", "Weight %": 50.0, "Trend lines": "200", "Stand-ins": "",
-         "Note": "Nasdaq-100"},
-        {"Sleeve": "Risk parity", "Ticker": "SPY", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
+        {"Ticker": "QQQ", "Weight %": 50.0, "Trend lines": "200", "Vol target %": 10.0, "Note": "Nasdaq-100"},
+        {"Weighting": INVERSE_GROUP, "Ticker": "SPY", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
          "Note": "S&P 500"},
-        {"Sleeve": "Risk parity", "Ticker": "TLT", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
+        {"Weighting": INVERSE_GROUP, "Ticker": "TLT", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
          "Note": "Long Treasuries"},
-        {"Sleeve": "Risk parity", "Ticker": "GLD", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "GC=F",
+        {"Weighting": INVERSE_GROUP, "Ticker": "GLD", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "GC=F",
          "Note": "Gold (gold futures before 2004)"},
-    ],
-    "sleeves": [
-        {"Sleeve": "Nasdaq trend", "Weighting": "Fixed", "Vol target %": 10.0, "Max exposure %": 100.0},
-        {"Sleeve": "Risk parity", "Weighting": "Inverse volatility", "Vol target %": 0.0, "Max exposure %": 100.0},
     ],
     "rebalance": "Weekly (Friday)",
     "band": 0.02,
 }
 
 _FIVE_ETF = [
-    {"Sleeve": "", "Ticker": "SPYM", "Weight %": 45.0, "Trend lines": "", "Stand-ins": "SPY", "Note": "Base"},
-    {"Sleeve": "", "Ticker": "SPMO", "Weight %": 15.0, "Trend lines": "", "Stand-ins": "MTUM", "Note": "Momentum"},
-    {"Sleeve": "", "Ticker": "AVUV", "Weight %": 20.0, "Trend lines": "", "Stand-ins": "IJS", "Note": "Non-semi/AI"},
-    {"Sleeve": "", "Ticker": "SOXX", "Weight %": 10.0, "Trend lines": "", "Stand-ins": "", "Note": "Semi and AI"},
-    {"Sleeve": "", "Ticker": "VXUS", "Weight %": 10.0, "Trend lines": "", "Stand-ins": "VEU, EFA", "Note": "Non-US"},
+    {"Ticker": "SPYM", "Weight %": 45.0, "Trend lines": "", "Stand-ins": "SPY", "Note": "Base"},
+    {"Ticker": "SPMO", "Weight %": 15.0, "Trend lines": "", "Stand-ins": "MTUM", "Note": "Momentum"},
+    {"Ticker": "AVUV", "Weight %": 20.0, "Trend lines": "", "Stand-ins": "IJS", "Note": "Non-semi/AI"},
+    {"Ticker": "SOXX", "Weight %": 10.0, "Trend lines": "", "Stand-ins": "", "Note": "Semi and AI"},
+    {"Ticker": "VXUS", "Weight %": 10.0, "Trend lines": "", "Stand-ins": "VEU, EFA", "Note": "Non-US"},
 ]
 
 PRESETS = {
-    "Two-sleeve low drawdown (study)": {**_TWO_SLEEVE, "leverage": 1.0},
-    "Two-sleeve low drawdown at 1.5x": {**_TWO_SLEEVE, "leverage": 1.5},
-    "5-ETF mix": {"holdings": _FIVE_ETF, "sleeves": [], "rebalance": "Quarterly"},
+    "Low drawdown (study): QQQ trend + risk parity": {**_TWO_SLEEVE, "leverage": 1.0},
+    "Low drawdown (study) at 1.5x": {**_TWO_SLEEVE, "leverage": 1.5},
+    "5-ETF mix": {"holdings": _FIVE_ETF, "rebalance": "Quarterly"},
     "5-ETF mix, each with 200-day trend": {
-        "holdings": [{**row, "Trend lines": "200"} for row in _FIVE_ETF], "sleeves": [], "rebalance": "Weekly (Friday)",
+        "holdings": [{**row, "Trend lines": "200"} for row in _FIVE_ETF], "rebalance": "Weekly (Friday)",
         "band": 0.02},
     "5-ETF mix, stepped trend (25% per line)": {
-        "holdings": [{**row, "Trend lines": "20, 50, 100, 200"} for row in _FIVE_ETF], "sleeves": [],
+        "holdings": [{**row, "Trend lines": "20, 50, 100, 200"} for row in _FIVE_ETF],
         "rebalance": "Weekly (Friday)", "band": 0.02},
     "60/40 SPY / IEF": {
-        "holdings": [{"Sleeve": "", "Ticker": "SPY", "Weight %": 60.0, "Trend lines": "", "Stand-ins": "", "Note": "S&P 500"},
-                     {"Sleeve": "", "Ticker": "IEF", "Weight %": 40.0, "Trend lines": "", "Stand-ins": "",
+        "holdings": [{"Ticker": "SPY", "Weight %": 60.0, "Trend lines": "", "Stand-ins": "", "Note": "S&P 500"},
+                     {"Ticker": "IEF", "Weight %": 40.0, "Trend lines": "", "Stand-ins": "",
                       "Note": "7-10y Treasuries"}],
-        "sleeves": [], "rebalance": "Monthly"},
+        "rebalance": "Monthly"},
 }
