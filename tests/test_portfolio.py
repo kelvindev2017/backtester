@@ -199,9 +199,9 @@ def test_pyramid_entry_builds_trend_holdings_in_steps():
     # Flat at 100 under its 5-day line, then a steady climb: the trend turns on, then the close passes +5%, +10%.
     price = pd.Series(np.r_[np.linspace(105, 100, 20), 100 * 1.01 ** np.arange(1, 41)], index=index)
     prices = pd.DataFrame({"AAA": price})
-    holding = pf.Holding("AAA", 1.0, trend_lines=((5, 1.0),), pyramid=True)
-    plain = pf.target_weights(prices, pf.PortfolioSpec([holding]))["AAA"]
-    built = pf.target_weights(prices, pf.PortfolioSpec([holding], pyramid=(25, 25, 5)))["AAA"]
+    holding = pf.Holding("AAA", 1.0, trend_lines=((5, 1.0),), pyramid=(25, 25, 5))
+    plain = pf.target_weights(prices, pf.PortfolioSpec([pf.Holding("AAA", 1.0, trend_lines=((5, 1.0),))]))["AAA"]
+    built = pf.target_weights(prices, pf.PortfolioSpec([holding]))["AAA"]
     on = plain.gt(0).idxmax()
     assert plain[on] == 1.0 and built[on] == 0.25
     entry = price[on]
@@ -209,20 +209,21 @@ def test_pyramid_entry_builds_trend_holdings_in_steps():
     assert built[first_add] == 0.5 and built[:first_add].iloc[:-1].max() == 0.25
     assert built.iloc[-1] == 1.0
     # No trend lines: always held in full, the pyramid does nothing.
-    flat = pf.target_weights(prices, pf.PortfolioSpec([pf.Holding("AAA", 1.0, pyramid=True)], pyramid=(25, 25, 5)))["AAA"]
+    flat = pf.target_weights(prices, pf.PortfolioSpec([pf.Holding("AAA", 1.0)]))["AAA"]
     assert (flat.dropna() == 1.0).all()
 
 
-def test_spec_from_rows_pyramid_sizing():
+def test_spec_from_rows_pyramid_per_row():
     from analysis import portfolio as pf
 
-    rows = [{"Ticker": "QQQ", "Weight %": 50, "Sizing": pf.PYRAMID, "Trend lines": "200"},
-            {"Ticker": "SPY", "Weight %": 30, "Sizing": "Fixed", "Trend lines": "200"},
-            {"Ticker": "TLT", "Weight %": 20, "Sizing": pf.PYRAMID}]
-    spec, notes = pf.spec_from_rows(rows, pyramid=(25, 25, 5))
-    assert spec.pyramid == (25, 25, 5)
-    assert [h.pyramid for h in spec.holdings] == [True, False, False]
+    rows = [{"Ticker": "QQQ", "Weight %": 50, "Sizing": pf.PYRAMID, "Trend lines": "200",
+             "First buy %": 50, "Each add %": 25, "Add every +%": 3},
+            {"Ticker": "SMH", "Weight %": 20, "Sizing": pf.PYRAMID, "Trend lines": "100"},
+            {"Ticker": "SPY", "Weight %": 20, "Sizing": "Fixed", "Trend lines": "200", "First buy %": 50},
+            {"Ticker": "TLT", "Weight %": 10, "Sizing": pf.PYRAMID}]
+    spec, notes = pf.spec_from_rows(rows)
+    assert [h.pyramid for h in spec.holdings] == [(50.0, 25.0, 3.0), pf.PYRAMID_DEFAULTS, (), ()]
     assert any("TLT pyramid" in note for note in notes)
-    # Old tables with a "Weighting" column still read; no pyramid row -> no steps.
-    spec, _ = pf.spec_from_rows([{"Ticker": "SPY", "Weight %": 100, "Weighting": "Fixed"}], pyramid=(25, 25, 5))
-    assert spec.pyramid == () and pf.COLUMNS[3] == "Sizing"
+    # Old tables with a "Weighting" column still read.
+    spec, _ = pf.spec_from_rows([{"Ticker": "SPY", "Weight %": 100, "Weighting": "Inverse volatility"}])
+    assert spec.holdings[0].sleeve == pf.INVERSE_GROUP and pf.COLUMNS[3] == "Sizing"
