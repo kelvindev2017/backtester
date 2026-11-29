@@ -740,7 +740,13 @@ CHART_AXIS_HOVER_JS = """
         const css = { top: top + "px", background: label.color, color: "#fff", padding: "0 4px", borderRadius: "2px" };
         if (side === "left") css.right = (gd.clientWidth - label.xa._offset + 1) + "px";
         else css.left = (label.xa._offset + label.xa._length + 1) + "px";
-        box(overlay, css, label.text);
+        const el = box(overlay, css, label.text);
+        // A narrow margin (phones) can be thinner than the label: keep the whole number on screen, overlapping
+        // the plot's edge rather than cutting off the leading digits.
+        if (side === "left" && el.offsetLeft < 0) { el.style.right = ""; el.style.left = "0px"; }
+        if (side === "right" && el.offsetLeft + el.offsetWidth > gd.clientWidth) {
+          el.style.left = ""; el.style.right = "0px";
+        }
       }
     }
     for (const point of notes) {
@@ -761,7 +767,9 @@ CHART_AXIS_HOVER_JS = """
       // A category axis (one slot per bar) already names its bars, e.g. "Oct 28 09:35".
       const text = xa.type === "category" ? full : time && time !== "00:00" ? full.slice(0, 10) + " " + time : full.slice(0, 10);
       const width = text.length > 10 ? 108 : 72;
-      box(overlay, { top: (date.bottom + 2) + "px", left: (x - width / 2) + "px", width: width + "px",
+      // Centred on the hover line, but kept inside the chart near its edges.
+      const left = Math.max(0, Math.min(x - width / 2, gd.clientWidth - width));
+      box(overlay, { top: (date.bottom + 2) + "px", left: left + "px", width: width + "px",
                      textAlign: "center", background: "#444", color: "#fff", borderRadius: "2px" }, text);
     }
   }
