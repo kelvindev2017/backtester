@@ -52,7 +52,7 @@ def test_trend_filter_moves_to_cash_below_the_average():
     px = closes()
     falling = px["UP"].iloc[::-1].to_numpy()
     px["DOWN"] = falling
-    spec = pf.PortfolioSpec([pf.Holding("DOWN", 1.0, trend_days=50)])
+    spec = pf.PortfolioSpec([pf.Holding("DOWN", 1.0, trend_lines=pf.parse_trend_lines("50"))])
     targets = pf.target_weights(px, spec)
     assert targets["DOWN"].iloc[100:].eq(0).all()
     cash = pd.Series(0.0001, index=px.index)
@@ -91,3 +91,26 @@ def test_stats_and_targets():
 def test_presets_build(name):
     spec = pf.preset_spec(name)
     assert spec.holdings and abs(sum(h.weight for h in spec.holdings) - 1) < 1e-9
+
+
+def test_trend_lines_parse():
+    assert pf.parse_trend_lines("200") == ((200, 1.0),)
+    assert pf.parse_trend_lines(200.0) == ((200, 1.0),)
+    assert pf.parse_trend_lines("") == () and pf.parse_trend_lines("0") == () and pf.parse_trend_lines(None) == ()
+    assert pf.parse_trend_lines("20, 50, 100, 200") == ((20, 0.25), (50, 0.25), (100, 0.25), (200, 0.25))
+    assert pf.parse_trend_lines("50:40, 200:60") == ((50, 0.4), (200, 0.6))
+    assert pf.trend_lines_text(pf.parse_trend_lines("50:40, 200:60")) == "50:40, 200:60"
+    for bad in ("abc", "50:40, 200", "-5"):
+        with pytest.raises(ValueError):
+            pf.parse_trend_lines(bad)
+
+
+def test_stepped_trend_sizes_down_line_by_line():
+    # Up for 300 days, then down: the 20-day line breaks first, then 50, then 200.
+    index = pd.bdate_range("2015-01-01", periods=420)
+    price = pd.Series(np.r_[np.linspace(100, 200, 300), np.linspace(200, 150, 120)], index=index)
+    kept = pf.trend_share(price, pf.parse_trend_lines("20, 50, 200"))
+    assert np.isclose(kept.iloc[299], 1.0)
+    steps = kept.iloc[300:].round(6).drop_duplicates().tolist()
+    assert steps == [1.0, pytest.approx(2 / 3), pytest.approx(1 / 3), 0.0]
+    assert pf.trend_share(price, pf.parse_trend_lines("50:40, 200:60")).iloc[-1] == 0.0
