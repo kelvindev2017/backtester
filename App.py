@@ -9095,6 +9095,13 @@ def render_portfolio_table():
     # Tables saved before the column was renamed keep their values.
     holdings = st.session_state["portfolio_holdings"].rename(columns={"Vol target %": "Vola target %", "Weighting": "Sizing"}) \
         .reindex(columns=portfolio.COLUMNS)
+    # Tables from before the Buy column: the pyramid was a sizing; a blank Buy means above trend line.
+    for column in ("Sizing", "Buy"):
+        holdings[column] = holdings[column].astype(object)
+    was_pyramid = holdings["Sizing"].eq(portfolio.PYRAMID)
+    holdings.loc[was_pyramid, "Buy"] = portfolio.PYRAMID
+    holdings.loc[was_pyramid, "Sizing"] = "Fixed"
+    holdings["Buy"] = holdings["Buy"].fillna(portfolio.BUY_TREND)
     st.markdown("**Holdings**")
     edited = st.data_editor(
         holdings, hide_index=True, width="stretch", num_rows="dynamic",
@@ -9107,11 +9114,16 @@ def render_portfolio_table():
             "Note": st.column_config.TextColumn("Note"),
             "Sizing": st.column_config.SelectboxColumn(
                 "Sizing", options=portfolio.SIZINGS, default="Fixed",
-                help="Fixed: the Weight % as typed. Inverse volatility: all rows set to it form one group; their "
-                     "weights add up to the group's share, which is split by 1 / each one's volatility (63-day), so "
-                     "calmer assets get more (risk parity). Pyramid (Livermore): the Weight % built in steps each "
-                     "time a trend line turns the holding on, adding only above that day's close (needs Trend "
-                     "lines; set its First buy %, Each add % and Add every +% in this row)."),
+                help="How much of the portfolio the row gets, and so how much is bought or sold as it changes. "
+                     "Fixed: the Weight % as typed. Inverse volatility: all "
+                     "rows set to it form one group; their weights add up to the group's share, which is split by "
+                     "1 / each one's volatility (63-day), so calmer assets get more (risk parity)."),
+            "Buy": st.column_config.SelectboxColumn(
+                "Buy", options=portfolio.BUY_OPTIONS, default=portfolio.BUY_TREND,
+                help="Above trend line: the whole weight when the trend lines turn on (blank Trend lines = always "
+                     "held). Pyramid (Livermore): a first part when they turn on, more each time the close is "
+                     "another step above that day's close, never below it; set First buy %, Each add % and Add "
+                     "every +% in this row (needs Trend lines)."),
             "Trend lines": st.column_config.TextColumn(
                 "Trend lines",
                 help="Moving averages in trading days, each owning a slice of the holding; a slice is held while "
@@ -9141,7 +9153,7 @@ def render_portfolio_table():
         })
     edited = pd.DataFrame(edited, columns=portfolio.COLUMNS).reset_index(drop=True)
     # A row switched to Pyramid shows the default steps, ready to change.
-    on_pyramid = edited["Sizing"].eq(portfolio.PYRAMID)
+    on_pyramid = edited["Buy"].eq(portfolio.PYRAMID)
     for column, default in zip(portfolio.PYRAMID_COLUMNS, portfolio.PYRAMID_DEFAULTS):
         edited[column] = pd.to_numeric(edited[column], errors="coerce").astype(float)
         edited.loc[on_pyramid & edited[column].isna(), column] = default
