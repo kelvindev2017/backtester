@@ -8958,9 +8958,7 @@ def render_trade_journal():
 # ============================================================
 
 PORTFOLIO_TAB = "Portfolio"
-PORTFOLIO_HOLDING_COLUMNS = ["Ticker", "Weight %", "Note", "Sleeve", "Trend lines", "Stand-ins"]
-PORTFOLIO_SLEEVE_COLUMNS = ["Sleeve", "Weighting", "Vol target %", "Max exposure %"]
-PORTFOLIO_DEFAULT_PRESET = "Two-sleeve low drawdown (study)"
+PORTFOLIO_DEFAULT_PRESET = "Low drawdown (study): QQQ trend + risk parity"
 PORTFOLIO_HISTORY = {"All": None, "20y": 20, "10y": 10, "5y": 5, "3y": 3}
 PORTFOLIO_DEFAULTS = {"portfolio_cost": 0.1, "portfolio_history": "All", "portfolio_benchmark": "SPY",
                       "portfolio_account": 100_000, "portfolio_target_return": 10.0, "portfolio_target_dd": 10.0,
@@ -8972,131 +8970,73 @@ def portfolio_version():
 
 
 def load_portfolio_preset(name=None):
-    """Put a preset's holdings, sleeve rules, rebalance and leverage into the settings."""
+    """Put a preset's holdings, rebalance and leverage into the settings."""
 
     name = name or st.session_state.get("portfolio_preset", PORTFOLIO_DEFAULT_PRESET)
     data = portfolio.PRESETS[name]
-    st.session_state["portfolio_holdings"] = pd.DataFrame(data["holdings"], columns=PORTFOLIO_HOLDING_COLUMNS)
-    st.session_state["portfolio_sleeves"] = pd.DataFrame(data.get("sleeves", []), columns=PORTFOLIO_SLEEVE_COLUMNS)
+    st.session_state["portfolio_holdings"] = pd.DataFrame(portfolio.preset_rows(name), columns=portfolio.COLUMNS)
     st.session_state["portfolio_rebalance"] = data["rebalance"]
     st.session_state["portfolio_leverage"] = float(data.get("leverage", 1.0))
     st.session_state["portfolio_band"] = float(data.get("band", 0.0)) * 100
     st.session_state["portfolio_version"] = portfolio_version() + 1
 
 
-def portfolio_sleeve_table(holdings, sleeves):
-    """One rule row per named sleeve in the holdings (rules kept for sleeves still there, new ones Fixed)."""
+def portfolio_spec_from_table(holdings):
+    """A PortfolioSpec from the holdings table and the settings, and the rows left out or changed (and why)."""
 
-    names = [name for name in dict.fromkeys(str(s or "").strip() for s in holdings["Sleeve"]) if name]
-    kept = {row["Sleeve"]: row for _, row in sleeves.iterrows()} if not sleeves.empty else {}
-    rows = [dict(kept[name]) if name in kept else
-            {"Sleeve": name, "Weighting": "Fixed", "Vol target %": 0.0, "Max exposure %": 100.0} for name in names]
-    return pd.DataFrame(rows, columns=PORTFOLIO_SLEEVE_COLUMNS)
-
-
-def portfolio_spec_from_tables(holdings, sleeves):
-    """A PortfolioSpec from the two editor tables, and a list of rows that were left out (and why)."""
-
-    items, skipped = [], []
-    for _, row in holdings.iterrows():
-        ticker = str(row.get("Ticker") or "").strip().upper()
-        weight = pd.to_numeric(row.get("Weight %"), errors="coerce")
-        if not ticker:
-            continue
-        if pd.isna(weight) or weight <= 0:
-            skipped.append(f"{ticker} (no weight)")
-            continue
-        try:
-            lines = portfolio.parse_trend_lines(row.get("Trend lines"))
-        except ValueError as error:
-            skipped.append(f"{ticker} trend lines ({error}; held without them)")
-            lines = ()
-        items.append(portfolio.Holding(
-            ticker=ticker, weight=float(weight) / 100, sleeve=str(row.get("Sleeve") or "").strip(),
-            trend_lines=lines,
-            stand_ins=portfolio.parse_stand_ins(row.get("Stand-ins")), note=str(row.get("Note") or "")))
-    rules = {}
-    for _, row in sleeves.iterrows():
-        target = pd.to_numeric(row.get("Vol target %"), errors="coerce")
-        cap = pd.to_numeric(row.get("Max exposure %"), errors="coerce")
-        rules[row["Sleeve"]] = portfolio.SleeveRule(
-            weighting=row.get("Weighting") if row.get("Weighting") in portfolio.WEIGHTINGS else "Fixed",
-            vol_target=float(target) / 100 if pd.notna(target) and target > 0 else 0.0,
-            max_exposure=float(cap) / 100 if pd.notna(cap) and cap > 0 else 1.0)
-    spec = portfolio.PortfolioSpec(
-        holdings=items, sleeves=rules,
-        rebalance=portfolio.REBALANCE_CHOICES[st.session_state.get("portfolio_rebalance", "Weekly (Friday)")],
+    rows = [row for row in holdings.to_dict("records")]
+    return portfolio.spec_from_rows(
+        rows, rebalance=portfolio.REBALANCE_CHOICES[st.session_state.get("portfolio_rebalance", "Weekly (Friday)")],
         leverage=float(st.session_state.get("portfolio_leverage", 1.0)),
         cost=float(st.session_state.get("portfolio_cost", 0.1)) / 100,
         band=float(st.session_state.get("portfolio_band", 0.0)) / 100)
-    return spec, skipped
 
 
-def render_portfolio_tables():
-    """The holdings and sleeve-rule editors; returns the two tables as they now stand."""
+def render_portfolio_table():
+    """The holdings editor; returns the table as it now stands."""
 
-    holdings = st.session_state["portfolio_holdings"]
+    holdings = st.session_state["portfolio_holdings"].reindex(columns=portfolio.COLUMNS)
     st.markdown("**Holdings**")
     edited = st.data_editor(
         holdings, hide_index=True, width="stretch", num_rows="dynamic",
         key=f"portfolio_holdings_{portfolio_version()}_table",
         column_config={
-            "Sleeve": st.column_config.TextColumn(
-                "Sleeve", help="Rows with the same sleeve name share a rule (the table below). Leave it blank for a "
-                               "holding on its own with a fixed weight."),
-            "Ticker": st.column_config.TextColumn("Ticker", required=True, help="Yahoo Finance symbol."),
-            "Note": st.column_config.TextColumn("Note"),
+            "Ticker": st.column_config.TextColumn("Ticker", required=True, pinned=True, help="Yahoo Finance symbol."),
             "Weight %": st.column_config.NumberColumn(
                 "Weight %", min_value=0.0, max_value=300.0, format="%.1f",
-                help="Share of the portfolio. A sleeve's total share is the sum of its rows; with Inverse "
-                     "volatility it is split by volatility instead of these numbers. Under 100% in total leaves "
-                     "the rest in cash."),
+                help="Share of the portfolio. Under 100% in total leaves the rest in cash; above 100% is borrowed."),
+            "Note": st.column_config.TextColumn("Note"),
+            "Weighting": st.column_config.SelectboxColumn(
+                "Weighting", options=portfolio.WEIGHTINGS, default="Fixed",
+                help="Fixed: the Weight % as typed. Inverse volatility: all rows set to it form one group; their "
+                     "weights add up to the group's share, which is split by 1 / each one's volatility (63-day), so "
+                     "calmer assets get more (risk parity)."),
             "Trend lines": st.column_config.TextColumn(
                 "Trend lines",
                 help="Moving averages in trading days, each owning a slice of the holding; a slice is held while "
                      "the close is above its line and sits in cash below it. '200' = all on or all off around the "
                      "200-day line. '20, 50, 100, 200' = 25% per line, so the position steps down as the shorter "
                      "trends turn first. '50:40, 200:60' = unequal slices. Blank = always held."),
+            "Vol target %": st.column_config.NumberColumn(
+                "Vol target %", min_value=0.0, max_value=100.0, format="%.1f",
+                help="Scale the holding so its recent volatility (20-day) is this much a year; the rest sits in cash. "
+                     "0 = off. The Inverse volatility group shares one target: the first one given on its rows."),
+            "Max exposure %": st.column_config.NumberColumn(
+                "Max exposure %", min_value=0.0, max_value=300.0, format="%.0f",
+                help="With a volatility target: the most of the Weight % it may hold (100 = no borrowing)."),
             "Stand-ins": st.column_config.TextColumn(
                 "Stand-ins", help="Tickers whose returns fill the years before this one existed, first that has a "
                                   "price wins, e.g. 'IJS' for AVUV or 'VEU, EFA' for VXUS. Blank = none."),
         })
-    edited = pd.DataFrame(edited, columns=PORTFOLIO_HOLDING_COLUMNS).reset_index(drop=True)
-    sleeves = portfolio_sleeve_table(edited, st.session_state["portfolio_sleeves"])
+    edited = pd.DataFrame(edited, columns=portfolio.COLUMNS).reset_index(drop=True)
     if not edited.equals(holdings.reset_index(drop=True)):
         st.session_state["portfolio_holdings"] = edited
-        st.session_state["portfolio_sleeves"] = sleeves
         st.session_state["portfolio_version"] = portfolio_version() + 1
         st.rerun()
-    if not sleeves.empty:
-        st.markdown("**Sleeve rules**")
-        edited_sleeves = st.data_editor(
-            sleeves, hide_index=True, width="stretch", num_rows="fixed",
-            key=f"portfolio_sleeves_{portfolio_version()}_table",
-            column_config={
-                "Sleeve": st.column_config.TextColumn("Sleeve", disabled=True),
-                "Weighting": st.column_config.SelectboxColumn(
-                    "Weighting", options=portfolio.WEIGHTINGS, required=True,
-                    help="Fixed: the weights typed in. Inverse volatility: the sleeve's share split by 1 / each "
-                         "holding's volatility (63-day), so calmer assets get more (risk parity)."),
-                "Vol target %": st.column_config.NumberColumn(
-                    "Vol target %", min_value=0.0, max_value=100.0, format="%.1f",
-                    help="Scale the sleeve so its recent volatility (20-day) is this much a year; the rest sits in "
-                         "cash. 0 = off."),
-                "Max exposure %": st.column_config.NumberColumn(
-                    "Max exposure %", min_value=0.0, max_value=300.0, format="%.0f",
-                    help="With a volatility target: the most of the sleeve's share it may hold (100 = no borrowing)."),
-            })
-        edited_sleeves = pd.DataFrame(edited_sleeves, columns=PORTFOLIO_SLEEVE_COLUMNS).reset_index(drop=True)
-        if not edited_sleeves.equals(sleeves):
-            st.session_state["portfolio_sleeves"] = edited_sleeves
-            st.session_state["portfolio_version"] = portfolio_version() + 1
-            st.rerun()
-        sleeves = edited_sleeves
     total = pd.to_numeric(edited["Weight %"], errors="coerce").fillna(0).sum()
     note = "" if abs(total - 100) < 0.05 else (" The rest sits in cash." if total < 100 else " Above 100% is borrowed.")
     st.caption(f"Weights add up to {total:.1f}%.{note}")
-    return edited, sleeves
+    return edited
 
 
 def portfolio_cash_returns(index):
@@ -9181,9 +9121,6 @@ def portfolio_weights_table(spec, result, closes, account):
     held = result.held.iloc[-1]
     rows = []
     notes = {h.ticker: h.note for h in spec.holdings}
-    sleeves_of = {}
-    for h in spec.holdings:
-        sleeves_of.setdefault(h.ticker, []).append(h.sleeve or "-")
     for h in spec.holdings:
         if any(row["Ticker"] == h.ticker for row in rows):
             continue
@@ -9192,13 +9129,13 @@ def portfolio_weights_table(spec, result, closes, account):
         lines = next((x.trend_lines for x in spec.holdings if x.ticker == h.ticker and x.trend_lines), ())
         trend = portfolio_trend_text(result.prices[h.ticker].dropna(), lines)
         dollars = target[h.ticker] * account
-        rows.append({"Ticker": h.ticker, "Note": notes.get(h.ticker, ""), "Sleeve": ", ".join(dict.fromkeys(sleeves_of[h.ticker])),
+        rows.append({"Ticker": h.ticker, "Note": notes.get(h.ticker, ""),
                      "Target %": target[h.ticker] * 100, "Held now %": held[h.ticker] * 100,
                      "Target $": dollars, "Shares": dollars / price_now if price_now > 0 else np.nan,
                      "Last close": price_now, "Trend": trend})
     gross = float(target.sum())
     rows.append({"Ticker": "Cash" if gross <= 1 else "Borrowed", "Note": "T-bills" if gross <= 1 else "margin",
-                 "Sleeve": "", "Target %": (1 - gross) * 100, "Held now %": (1 - float(held.sum())) * 100,
+                 "Target %": (1 - gross) * 100, "Held now %": (1 - float(held.sum())) * 100,
                  "Target $": (1 - gross) * account, "Shares": np.nan, "Last close": np.nan, "Trend": ""})
     return pd.DataFrame(rows)
 
@@ -9206,7 +9143,7 @@ def portfolio_weights_table(spec, result, closes, account):
 def render_portfolio():
     """Portfolio tab: build a mix, see its history against buy & hold and what to hold at the next rebalance."""
 
-    if "portfolio_holdings" not in st.session_state or "portfolio_sleeves" not in st.session_state:
+    if "portfolio_holdings" not in st.session_state:
         st.session_state.setdefault("portfolio_preset", PORTFOLIO_DEFAULT_PRESET)
         load_portfolio_preset()
     for key, value in PORTFOLIO_DEFAULTS.items():
@@ -9233,11 +9170,10 @@ def render_portfolio():
         max_year_dd = st.number_input("Every year's drawdown under (%)", 1.0, 100.0, step=0.5,
                                       key="portfolio_target_year_dd")
 
-    st.caption("Build a mix of funds or stocks, with an optional trend filter per holding and a volatility rule per "
-               "sleeve, and see how it would have done against buy & hold. Prices include dividends; cash earns the "
-               "3-month T-bill; costs are included. Past results, not a forecast or a recommendation.")
-    holdings, sleeves = render_portfolio_tables()
-    spec, skipped = portfolio_spec_from_tables(holdings, sleeves)
+    st.caption("Build a mix of funds or stocks, with optional trend lines and a volatility rule per holding, and see "
+               "how it would have done against buy & hold. Prices include dividends; cash earns the 3-month T-bill; costs are included. Past results, not a forecast or a recommendation.")
+    holdings = render_portfolio_table()
+    spec, skipped = portfolio_spec_from_table(holdings)
     if skipped:
         st.caption("Left out: " + ", ".join(skipped) + ".")
     if not spec.holdings:
