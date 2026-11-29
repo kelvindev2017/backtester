@@ -8995,7 +8995,9 @@ def portfolio_spec_from_table(holdings):
 def render_portfolio_table():
     """The holdings editor; returns the table as it now stands."""
 
-    holdings = st.session_state["portfolio_holdings"].reindex(columns=portfolio.COLUMNS)
+    # Tables saved before the column was renamed keep their values.
+    holdings = st.session_state["portfolio_holdings"].rename(columns={"Vol target %": "Vola target %"}) \
+        .reindex(columns=portfolio.COLUMNS)
     st.markdown("**Holdings**")
     edited = st.data_editor(
         holdings, hide_index=True, width="stretch", num_rows="dynamic",
@@ -9017,8 +9019,8 @@ def render_portfolio_table():
                      "the close is above its line and sits in cash below it. '200' = all on or all off around the "
                      "200-day line. '20, 50, 100, 200' = 25% per line, so the position steps down as the shorter "
                      "trends turn first. '50:40, 200:60' = unequal slices. Blank = always held."),
-            "Vol target %": st.column_config.NumberColumn(
-                "Vol target %", min_value=0.0, max_value=100.0, format="%.1f",
+            "Vola target %": st.column_config.NumberColumn(
+                "Vola target %", min_value=0.0, max_value=100.0, format="%.1f",
                 help="Scale the holding so its recent volatility (20-day) is this much a year; the rest sits in cash. "
                      "0 = off. The Inverse volatility group shares one target: the first one given on its rows."),
             "Max exposure %": st.column_config.NumberColumn(
@@ -9388,7 +9390,7 @@ def render_portfolio_tuning(spec, result, closes, cash, targets, start):
         shown = shown[[""] + [c for c in shown.columns if c != ""]]
         st.dataframe(shown.style.format({c: "{:.2f}" for c in ["Tuning score", "Forward score"]}
                                         | {c: "{:+.1f}" for c in shown.columns if "%" in c}
-                                        | {c: "{:g}" for c in ["Trend lines x", "Vol target x", "Tuning rank",
+                                        | {c: "{:g}" for c in ["Trend lines x", "Vola target x", "Tuning rank",
                                                                 "Forward rank"]}),
                      hide_index=True, width="stretch")
         correlation = table["Tuning score"].rank().corr(table["Forward score"].rank())
@@ -9405,7 +9407,7 @@ def render_portfolio_tuning(spec, result, closes, cash, targets, start):
                      .style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
                      column_config={"": st.column_config.TextColumn("", pinned=True)})
         with st.expander("Settings picked each year"):
-            st.dataframe(picks.style.format({"Return %": "{:+.1f}", "Trend lines x": "{:g}", "Vol target x": "{:g}"}),
+            st.dataframe(picks.style.format({"Return %": "{:+.1f}", "Trend lines x": "{:g}", "Vola target x": "{:g}"}),
                          hide_index=True, width="stretch")
         st.caption("If re-choosing each year does no better than keeping the settings as set, tuning adds nothing "
                    "you can use in real time.")

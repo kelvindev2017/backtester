@@ -125,10 +125,10 @@ def test_one_table_rows_build_the_study_strategy():
 
 
 def test_fixed_rows_are_separate_and_inverse_rows_share_a_target():
-    rows = [{"Ticker": "A", "Weight %": 30, "Vol target %": 10},
+    rows = [{"Ticker": "A", "Weight %": 30, "Vola target %": 10},
             {"Ticker": "A", "Weight %": 20},
             {"Ticker": "B", "Weight %": 25, "Weighting": "Inverse volatility"},
-            {"Ticker": "C", "Weight %": 25, "Weighting": "Inverse volatility", "Vol target %": 8, "Max exposure %": 150},
+            {"Ticker": "C", "Weight %": 25, "Weighting": "Inverse volatility", "Vola target %": 8, "Max exposure %": 150},
             {"Ticker": "D", "Weight %": 0},
             {"Ticker": "E", "Weight %": 5, "Trend lines": "abc"}]
     spec, notes = pf.spec_from_rows(rows)

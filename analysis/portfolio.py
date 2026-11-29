@@ -397,7 +397,7 @@ def next_rebalance_day(last_day, freq):
 
 
 # ------------------------------------------------------------------ presets
-COLUMNS = ["Ticker", "Weight %", "Note", "Weighting", "Trend lines", "Vol target %", "Max exposure %", "Stand-ins"]
+COLUMNS = ["Ticker", "Weight %", "Note", "Weighting", "Trend lines", "Vola target %", "Max exposure %", "Stand-ins"]
 INVERSE_GROUP = "Inverse volatility"
 
 
@@ -423,7 +423,7 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
         except ValueError as error:
             notes.append(f"{ticker} trend lines ({error}; held without them)")
             lines = ()
-        target = pd.to_numeric(row.get("Vol target %"), errors="coerce")
+        target = pd.to_numeric(row.get("Vola target %"), errors="coerce")
         cap = pd.to_numeric(row.get("Max exposure %"), errors="coerce")
         rule = SleeveRule(vol_target=float(target) / 100 if pd.notna(target) and target > 0 else 0.0,
                           max_exposure=float(cap) / 100 if pd.notna(cap) and cap > 0 else 1.0)
@@ -445,7 +445,7 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
 def preset_rows(name):
     """A preset's holdings as table rows, every column filled."""
 
-    blank = {"Weighting": "Fixed", "Trend lines": "", "Vol target %": 0.0, "Max exposure %": 100.0, "Stand-ins": "",
+    blank = {"Weighting": "Fixed", "Trend lines": "", "Vola target %": 0.0, "Max exposure %": 100.0, "Stand-ins": "",
              "Note": ""}
     return [{column: {**blank, **row}[column] for column in COLUMNS} for row in PRESETS[name]["holdings"]]
 
@@ -460,7 +460,7 @@ def preset_spec(name, rebalance=None, leverage=None):
 
 _TWO_SLEEVE = {
     "holdings": [
-        {"Ticker": "QQQ", "Weight %": 50.0, "Trend lines": "200", "Vol target %": 10.0, "Note": "Nasdaq-100"},
+        {"Ticker": "QQQ", "Weight %": 50.0, "Trend lines": "200", "Vola target %": 10.0, "Note": "Nasdaq-100"},
         {"Weighting": INVERSE_GROUP, "Ticker": "SPY", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
          "Note": "S&P 500"},
         {"Weighting": INVERSE_GROUP, "Ticker": "TLT", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
@@ -591,7 +591,7 @@ def nearby_specs(spec):
             h.trend_lines = ()
         variants.append(("No trend lines", new))
     if any(rule.vol_target > 0 for rule in spec.sleeves.values()):
-        for factor, label in ((0.75, "Vol targets 25% lower"), (1.25, "Vol targets 25% higher")):
+        for factor, label in ((0.75, "Vola targets 25% lower"), (1.25, "Vola targets 25% higher")):
             new = clone()
             for rule in new.sleeves.values():
                 rule.vol_target *= factor
@@ -674,7 +674,7 @@ def tune_and_forward(grid, spec, tune_end, objective="Return / max drawdown"):
         if not st or not sf:
             continue
         rows.append({
-            "Trend lines x": trend_factor, "Vol target x": vol_factor, "Rebalance": _REBALANCE_NAMES[rebalance],
+            "Trend lines x": trend_factor, "Vola target x": vol_factor, "Rebalance": _REBALANCE_NAMES[rebalance],
             "As set": trend_factor == 1.0 and vol_factor == 1.0 and rebalance == spec.rebalance,
             "Tuning score": OBJECTIVES[objective](st), "Tuning return %/yr": st["Return %/yr"],
             "Tuning max drawdown %": st["Max drawdown %"],
@@ -716,7 +716,7 @@ def walk_forward(grid, objective="Return / max drawdown", min_years=5):
         if piece.empty:
             continue
         pieces.append(piece)
-        picks.append({"Year": str(year), "Trend lines x": best[0], "Vol target x": best[1],
+        picks.append({"Year": str(year), "Trend lines x": best[0], "Vola target x": best[1],
                       "Rebalance": _REBALANCE_NAMES[best[2]], "Return %": ((1 + piece).prod() - 1) * 100})
     if not pieces:
         return pd.Series(dtype=float), pd.DataFrame()
