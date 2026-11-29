@@ -9095,15 +9095,13 @@ PORTFOLIO_DEFAULT_PRESET = "Low drawdown (study): QQQ trend + risk parity"
 PORTFOLIO_HISTORY = {"All": None, "20y": 20, "10y": 10, "5y": 5, "3y": 3}
 PORTFOLIO_DEFAULTS = {"portfolio_cost": 0.1, "portfolio_history": "All", "portfolio_benchmark": "SPY",
                       "portfolio_account": 100_000, "portfolio_target_return": 10.0, "portfolio_target_dd": 10.0,
-                      "portfolio_target_year_dd": 15.0, "portfolio_entry": pyramid.SIZING_FULL,
+                      "portfolio_target_year_dd": 15.0,
                       "portfolio_pyramid_first": 25.0, "portfolio_pyramid_add": 25.0, "portfolio_pyramid_step": 5.0}
 
 
 def portfolio_pyramid_steps():
-    """(first %, each add %, add every +%) when the Livermore entry is chosen, else ()."""
+    """(first %, each add %, add every +%) for the rows sized "Pyramid (Livermore)"."""
 
-    if st.session_state.get("portfolio_entry") != pyramid.SIZING_PYRAMID:
-        return ()
     return tuple(float(st.session_state.get(key, PORTFOLIO_DEFAULTS[key]))
                  for key in ("portfolio_pyramid_first", "portfolio_pyramid_add", "portfolio_pyramid_step"))
 
@@ -9139,7 +9137,7 @@ def render_portfolio_table():
     """The holdings editor; returns the table as it now stands."""
 
     # Tables saved before the column was renamed keep their values.
-    holdings = st.session_state["portfolio_holdings"].rename(columns={"Vol target %": "Vola target %"}) \
+    holdings = st.session_state["portfolio_holdings"].rename(columns={"Vol target %": "Vola target %", "Weighting": "Sizing"}) \
         .reindex(columns=portfolio.COLUMNS)
     st.markdown("**Holdings**")
     edited = st.data_editor(
@@ -9151,11 +9149,13 @@ def render_portfolio_table():
                 "Weight %", min_value=0.0, max_value=300.0, format="%.1f",
                 help="Share of the portfolio. Under 100% in total leaves the rest in cash; above 100% is borrowed."),
             "Note": st.column_config.TextColumn("Note"),
-            "Weighting": st.column_config.SelectboxColumn(
-                "Weighting", options=portfolio.WEIGHTINGS, default="Fixed",
+            "Sizing": st.column_config.SelectboxColumn(
+                "Sizing", options=portfolio.SIZINGS, default="Fixed",
                 help="Fixed: the Weight % as typed. Inverse volatility: all rows set to it form one group; their "
                      "weights add up to the group's share, which is split by 1 / each one's volatility (63-day), so "
-                     "calmer assets get more (risk parity)."),
+                     "calmer assets get more (risk parity). Pyramid (Livermore): the Weight % built in steps each "
+                     "time a trend line turns the holding on, adding only above that day's close (needs Trend "
+                     "lines; step sizes in the settings)."),
             "Trend lines": st.column_config.TextColumn(
                 "Trend lines",
                 help="Moving averages in trading days, each owning a slice of the holding; a slice is held while "
@@ -9309,11 +9309,9 @@ def render_portfolio():
                         key="portfolio_band",
                         help="0 = always trade back to the targets on rebalance days. 2 trades only when some "
                              "holding is more than 2 points away from its target.")
-        st.radio("Entry on trend lines", pyramid.SIZING_OPTIONS, key="portfolio_entry", horizontal=True,
-                 help="For holdings with trend lines. All at once: the whole weight when the trend turns on. "
-                      "Pyramid (Livermore): a first part when it turns on, more only after the price rises above "
-                      "that day's close; never adds on a loss. Holdings without trend lines are always held in full.")
-        if st.session_state.get("portfolio_entry") == pyramid.SIZING_PYRAMID:
+        table = st.session_state.get("portfolio_holdings")
+        if table is not None and "Sizing" in table and table["Sizing"].eq(portfolio.PYRAMID).any():
+            st.markdown("**Pyramid (Livermore) rows**")
             columns = st.columns(3)
             columns[0].number_input("First buy %", 5.0, 100.0, step=5.0, key="portfolio_pyramid_first",
                                     help="Share of the holding's weight bought when its trend turns on.")
@@ -9379,13 +9377,10 @@ def render_portfolio():
             periods[f"Portfolio, last {span}y"] = returns.loc[cut:]
             periods[f"{bench_name}, last {span}y"] = bench.loc[cut:]
     if spec.pyramid:
-        if any(h.trend_lines for h in spec.holdings):
-            # The same mix entering each holding's full weight when its trend turns on, to see what the pyramid changes.
-            plain = run_portfolio(dataclasses.replace(spec, pyramid=()), closes, cash, start=start).returns
-            periods = {"Portfolio": returns, "All at once": plain.reindex(returns.index).fillna(0.0),
-                       **{k: v for k, v in periods.items() if k != "Portfolio"}}
-        else:
-            st.caption("The Livermore entry acts on holdings with trend lines; none has any, so it changes nothing.")
+        # The same mix with the pyramid rows entering their full weight when the trend turns on.
+        plain = run_portfolio(dataclasses.replace(spec, pyramid=()), closes, cash, start=start).returns
+        periods = {"Portfolio": returns, "All at once": plain.reindex(returns.index).fillna(0.0),
+                   **{k: v for k, v in periods.items() if k != "Portfolio"}}
     table = portfolio_stats_table(periods, targets)
     st.dataframe(table.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
                  column_config={"": st.column_config.TextColumn("", pinned=True)})

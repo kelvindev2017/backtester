@@ -4,9 +4,12 @@ schedule and compared with buy & hold.
 A portfolio is a list of holdings (ticker, sleeve, share of the portfolio, trend filter, stand-ins for the years
 before the ticker existed) and a rule per sleeve:
 
-- Weighting "Fixed": the sleeve's holdings keep the shares typed in.
-- Weighting "Inverse volatility": the sleeve's total share is split by 1 / each holding's recent volatility
+- Sizing "Fixed": the sleeve's holdings keep the shares typed in.
+- Sizing "Inverse volatility": the sleeve's total share is split by 1 / each holding's recent volatility
   (63-day EWMA), so calmer assets get more (risk parity).
+- Sizing "Pyramid (Livermore)": the typed share, built in steps (analysis/pyramid.py) each time the holding's trend
+  lines turn it on: a first part, then more each time the close is another step above that day's close; never
+  added below it.
 
 In the app the table has no sleeves: each Fixed row is its own sleeve and all Inverse volatility rows form one
 (spec_from_rows).
@@ -36,7 +39,9 @@ TRADING_DAYS = 252
 INVERSE_VOL_SPAN = 63
 VOL_TARGET_SPAN = 20
 REBALANCE_CHOICES = {"Daily": "D", "Weekly (Friday)": "W", "Monthly": "M", "Quarterly": "Q", "Yearly": "Y"}
-WEIGHTINGS = ["Fixed", "Inverse volatility"]
+PYRAMID = "Pyramid (Livermore)"
+SIZINGS = ["Fixed", "Inverse volatility", PYRAMID]
+WEIGHTINGS = SIZINGS
 
 
 @dataclass
@@ -47,6 +52,7 @@ class Holding:
     trend_lines: tuple = ()       # ((days, slice), ...), slices adding up to 1; () = always held
     stand_ins: tuple = ()
     note: str = ""
+    pyramid: bool = False         # Livermore entry: build the weight in steps each time a trend line turns on
 
 
 @dataclass
@@ -65,7 +71,7 @@ class PortfolioSpec:
     cost: float = 0.001
     borrow_spread: float = 0.005
     band: float = 0.0             # skip a rebalance when no weight is further than this from its target
-    pyramid: tuple = ()           # (first %, each add %, add every +%): Livermore entry on trend-line holdings
+    pyramid: tuple = ()           # (first %, each add %, add every +%) for the holdings sized "Pyramid (Livermore)"
 
     def sleeve_of(self, holding):
         return holding.sleeve or holding.ticker
@@ -263,7 +269,7 @@ def target_weights(prices, spec):
         for i, h in enumerate(members):
             if h.trend_lines:
                 kept = trend_share(prices[h.ticker], h.trend_lines)
-                base[i] = base[i] * kept * pyramid_share(prices[h.ticker], kept, spec.pyramid)
+                base[i] = base[i] * kept * pyramid_share(prices[h.ticker], kept, spec.pyramid if h.pyramid else ())
         base = base.fillna(0.0)
         if rule.vol_target > 0:
             book = sum((base[i].shift(1) * returns[h.ticker]).fillna(0) for i, h in enumerate(members))
@@ -415,7 +421,7 @@ def next_rebalance_day(last_day, freq):
 
 
 # ------------------------------------------------------------------ presets
-COLUMNS = ["Ticker", "Weight %", "Note", "Weighting", "Trend lines", "Vola target %", "Max exposure %", "Stand-ins"]
+COLUMNS = ["Ticker", "Weight %", "Note", "Sizing", "Trend lines", "Vola target %", "Max exposure %", "Stand-ins"]
 INVERSE_GROUP = "Inverse volatility"
 
 
@@ -445,7 +451,12 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0, pyra
         cap = pd.to_numeric(row.get("Max exposure %"), errors="coerce")
         rule = SleeveRule(vol_target=float(target) / 100 if pd.notna(target) and target > 0 else 0.0,
                           max_exposure=float(cap) / 100 if pd.notna(cap) and cap > 0 else 1.0)
-        if row.get("Weighting") == INVERSE_GROUP:
+        sizing = row.get("Sizing", row.get("Weighting"))
+        on_pyramid = sizing == PYRAMID
+        if on_pyramid and not lines:
+            notes.append(f"{ticker} pyramid (needs trend lines: each entry is a trend line turning on; held in full)")
+            on_pyramid = False
+        if sizing == INVERSE_GROUP:
             sleeve = INVERSE_GROUP
             group = sleeves.setdefault(sleeve, SleeveRule(weighting=INVERSE_GROUP))
             if rule.vol_target > 0 and group.vol_target == 0:
@@ -454,16 +465,18 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0, pyra
             sleeve = f"#{i}"
             sleeves[sleeve] = rule
         holdings.append(Holding(ticker=ticker, weight=float(weight) / 100, sleeve=sleeve, trend_lines=lines,
-                                stand_ins=parse_stand_ins(row.get("Stand-ins")), note=str(row.get("Note") or "")))
+                                stand_ins=parse_stand_ins(row.get("Stand-ins")), note=str(row.get("Note") or ""),
+                                pyramid=on_pyramid))
+    steps = tuple(pyramid or ()) if any(h.pyramid for h in holdings) else ()
     spec = PortfolioSpec(holdings=holdings, sleeves=sleeves, rebalance=rebalance, leverage=leverage, cost=cost,
-                         band=band, pyramid=tuple(pyramid or ()))
+                         band=band, pyramid=steps)
     return spec, notes
 
 
 def preset_rows(name):
     """A preset's holdings as table rows, every column filled."""
 
-    blank = {"Weighting": "Fixed", "Trend lines": "", "Vola target %": 0.0, "Max exposure %": 100.0, "Stand-ins": "",
+    blank = {"Sizing": "Fixed", "Trend lines": "", "Vola target %": 0.0, "Max exposure %": 100.0, "Stand-ins": "",
              "Note": ""}
     return [{column: {**blank, **row}[column] for column in COLUMNS} for row in PRESETS[name]["holdings"]]
 
@@ -479,11 +492,11 @@ def preset_spec(name, rebalance=None, leverage=None):
 _TWO_SLEEVE = {
     "holdings": [
         {"Ticker": "QQQ", "Weight %": 50.0, "Trend lines": "200", "Vola target %": 10.0, "Note": "Nasdaq-100"},
-        {"Weighting": INVERSE_GROUP, "Ticker": "SPY", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
+        {"Sizing": INVERSE_GROUP, "Ticker": "SPY", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
          "Note": "S&P 500"},
-        {"Weighting": INVERSE_GROUP, "Ticker": "TLT", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
+        {"Sizing": INVERSE_GROUP, "Ticker": "TLT", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
          "Note": "Long Treasuries"},
-        {"Weighting": INVERSE_GROUP, "Ticker": "GLD", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "GC=F",
+        {"Sizing": INVERSE_GROUP, "Ticker": "GLD", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "GC=F",
          "Note": "Gold (gold futures before 2004)"},
     ],
     "rebalance": "Weekly (Friday)",

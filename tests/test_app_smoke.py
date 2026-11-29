@@ -1208,12 +1208,16 @@ def test_portfolio_tab(offline):
     # A table of your own (what an edit in the holdings grid stores), with a stand-in and a trend filter.
     app.session_state["portfolio_version"] = 99
     app.session_state["portfolio_holdings"] = pd.DataFrame(
-        [{"Ticker": "SPYM", "Weight %": 60.0, "Note": "Base", "Trend lines": "20, 200", "Stand-ins": "SPY"},
-         {"Ticker": "VXUS", "Weight %": 40.0, "Note": "Non-US", "Weighting": "Inverse volatility", "Trend lines": "",
+        [{"Ticker": "SPYM", "Weight %": 60.0, "Note": "Base", "Sizing": "Pyramid (Livermore)", "Trend lines": "20, 200",
+          "Stand-ins": "SPY"},
+         {"Ticker": "VXUS", "Weight %": 40.0, "Note": "Non-US", "Sizing": "Inverse volatility", "Trend lines": "",
           "Vola target %": 12.0, "Stand-ins": ""}])
     app = open_tab(app, "Portfolio")
     assert any(header.value == "Calendar years" for header in app.subheader)
     assert any(header.value == "Robustness checks" for header in app.subheader)
+    # A pyramid row: its step settings appear and the result is compared with entering all at once.
+    assert app.number_input(key="portfolio_pyramid_step").value == 5.0
+    assert any("All at once" in frame.value.iloc[:, 0].astype(str).tolist() for frame in app.dataframe)
     app.session_state["main_tab"] = "Portfolio"
     app.button(key="portfolio_tune_btn").click().run()
     assert not app.exception, app.exception
