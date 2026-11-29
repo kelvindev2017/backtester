@@ -52,6 +52,7 @@ from analysis.optimizer import (
 )
 from analysis.chart_fit import fit_y_axes
 from analysis import portfolio
+from analysis import pyramid
 from analysis.economy import (
     ASSETS,
     BENCHMARK as ECONOMY_BENCHMARK,
@@ -2267,6 +2268,32 @@ def trading_cost_settings():
     return OPENING_BAR_COMMISSIONS[plan_label], slippage
 
 
+def position_building_settings():
+    """How the Backtest enters: the full position at the buy, or Livermore's pyramid (add only while in profit)."""
+
+    with settings_panel("Position building"):
+        sizing = st.radio(
+            "Entry", pyramid.SIZING_OPTIONS, key="backtest_sizing", horizontal=True,
+            help="All at once: the whole position at the buy signal. Pyramid (Livermore): a first part at the "
+            "buy, more only after the price rises above the entry; never adds on a loss.")
+        first_pct, add_pct, step_pct = 25.0, 25.0, 5.0
+        if sizing == pyramid.SIZING_PYRAMID:
+            columns = st.columns(3)
+            first_pct = float(columns[0].number_input(
+                "First buy %", min_value=5.0, max_value=100.0, value=25.0, step=5.0, key="pyramid_first_pct",
+                help="Share of the full position bought at the buy signal. The full position is the equity at "
+                "the buy."))
+            add_pct = float(columns[1].number_input(
+                "Each add %", min_value=5.0, max_value=100.0, value=25.0, step=5.0, key="pyramid_add_pct",
+                help="Share of the full position bought at each add, until the position is full."))
+            step_pct = float(columns[2].number_input(
+                "Add every +%", min_value=0.5, max_value=50.0, value=5.0, step=0.5, key="pyramid_step_pct",
+                help="Gain above the entry close needed for each add: the 1st add at entry x (1 + step), the 2nd "
+                "at entry x (1 + 2 x step), and so on, bought at that close."))
+            st.caption(pyramid.describe(first_pct, add_pct, step_pct))
+    return sizing, first_pct, add_pct, step_pct
+
+
 def equity_with_costs(df, account_size, commission_plan="tiered", slippage=0.01):
     """Equity of a full-position backtest (``Position``, ``Buy_Signal``, ``Sell_Signal`` from the position engine),
     paying broker fees and ``slippage`` $ a share on every buy and sell at the signal bar's close.
@@ -2284,6 +2311,8 @@ def equity_with_costs(df, account_size, commission_plan="tiered", slippage=0.01)
         stopped = np.isfinite(fills) & sells
         returns = np.where(stopped, fills / previous - 1.0, returns)
         closes = np.where(stopped, fills, closes)
+    if "Units" in df:
+        return pyramid_equity(df, closes, account_size, commission_plan, slippage)
     equity, shares, total_costs, orders = float(account_size), 0.0, 0.0, 0
     values = []
     for row in range(len(df)):
@@ -2296,6 +2325,43 @@ def equity_with_costs(df, account_size, commission_plan="tiered", slippage=0.01)
             total_costs += cost
             orders += 1
         values.append(equity)
+    return pd.Series(values, index=df.index), total_costs, orders
+
+
+def pyramid_equity(df, fills, account_size, commission_plan="tiered", slippage=0.01):
+    """Equity when the position is built in steps (``Units``: share of the planned position after each close).
+
+    The planned position is the equity at the buy, so each step buys a fixed number of dollars at that bar's
+    close; the sell sells every share at ``fills`` (the close, or the stop fill). Uninvested cash earns nothing,
+    as in the full-position backtest.
+    """
+
+    closes = df["Close"].to_numpy(dtype=float)
+    units = df["Units"].to_numpy(dtype=float)
+    buys, sells = df["Buy_Signal"].to_numpy(dtype=bool), df["Sell_Signal"].to_numpy(dtype=bool)
+    cash, shares, planned, held_units = float(account_size), 0.0, 0.0, 0.0
+    total_costs, orders, values = 0.0, 0, []
+    for row in range(len(df)):
+        if sells[row] and shares:
+            proceeds = shares * fills[row]
+            cost = order_costs(shares, fills[row], sell=True, plan=commission_plan) + slippage * shares
+            cash += proceeds - cost
+            total_costs += cost
+            orders += 1
+            shares, held_units = 0.0, 0.0
+        if buys[row]:
+            planned, held_units = cash, 0.0
+        if units[row] > held_units + 1e-12 and planned > 0:
+            dollars = min((units[row] - held_units) * planned, cash)
+            bought = dollars / closes[row]
+            if bought > 0:
+                cost = order_costs(bought, closes[row], sell=False, plan=commission_plan) + slippage * bought
+                cash -= dollars + cost
+                shares += bought
+                total_costs += cost
+                orders += 1
+            held_units = units[row]
+        values.append(cash + shares * closes[row])
     return pd.Series(values, index=df.index), total_costs, orders
 
 
@@ -6962,8 +7028,11 @@ def strategy_settings(tab="Backtest"):
             allow_short = False
 
     commission_plan, slippage = "tiered", 0.01
+    sizing, pyramid_first_pct, pyramid_add_pct, pyramid_step_pct = pyramid.SIZING_FULL, 25.0, 25.0, 5.0
     if tab == "Backtest":
         commission_plan, slippage = trading_cost_settings()
+        if setup != "opening_bar":
+            sizing, pyramid_first_pct, pyramid_add_pct, pyramid_step_pct = position_building_settings()
         if opening_bar is not None:
             opening_bar.commission_plan, opening_bar.slippage = commission_plan, slippage
 
@@ -7055,6 +7124,8 @@ def strategy_settings(tab="Backtest"):
         max_hold_bars=max_hold_bars, opening_bar=opening_bar, macd_ma=macd_ma, macd_stop_pct=macd_stop_pct,
         macd_cooldown=macd_cooldown, macd_bb_std=macd_bb_std, commission_plan=commission_plan, slippage=slippage,
         day_stop_pct=day_stop_pct, day_breakeven_pct=day_breakeven_pct, day_intraday_stop=day_intraday_stop,
+        sizing=sizing, pyramid_first_pct=pyramid_first_pct, pyramid_add_pct=pyramid_add_pct,
+        pyramid_step_pct=pyramid_step_pct,
     )
 
 
@@ -7086,12 +7157,17 @@ def run_rule_positions(df, buy_condition, sell_condition, s):
     macd_rule = s.setup == "macd_bollinger"
     day_rule = s.setup == "day_breakout"
     stop_pct = s.macd_stop_pct if macd_rule else getattr(s, "day_stop_pct", 0.0) if day_rule else 0.0
-    return run_position_engine(df, buy_condition, sell_condition,
-                               max_hold=s.max_hold_bars if s.setup == "reversal" else 0,
-                               stop_pct=stop_pct,
-                               cooldown=s.macd_cooldown if macd_rule else 0,
-                               breakeven_pct=getattr(s, "day_breakeven_pct", 0.0) if day_rule else 0.0,
-                               intraday_stop=bool(getattr(s, "day_intraday_stop", False)) if day_rule else False)
+    result = run_position_engine(df, buy_condition, sell_condition,
+                                 max_hold=s.max_hold_bars if s.setup == "reversal" else 0,
+                                 stop_pct=stop_pct,
+                                 cooldown=s.macd_cooldown if macd_rule else 0,
+                                 breakeven_pct=getattr(s, "day_breakeven_pct", 0.0) if day_rule else 0.0,
+                                 intraday_stop=bool(getattr(s, "day_intraday_stop", False)) if day_rule else False)
+    if getattr(s, "sizing", pyramid.SIZING_FULL) == pyramid.SIZING_PYRAMID:
+        result["Units"], result["Add_Signal"] = pyramid.pyramid_units(
+            result["Close"], result["Raw_Position"], s.pyramid_first_pct, s.pyramid_add_pct, s.pyramid_step_pct)
+        result["Position"] = result["Units"].shift(1).fillna(0.0)
+    return result
 
 
 def strategy_with_params(s, params):
@@ -7640,6 +7716,27 @@ def current_param_values(s, space):
     return {param.key: values[param.key] for param in space.params}
 
 
+def pyramid_comparison(pyramid_df, full_df, account_size, pyramid_costs, pyramid_orders, full_costs, full_orders):
+    """Return, drawdown, exposure and costs of the pyramid and of entering all at once on the same signals."""
+
+    rows = []
+    for label, frame, costs, orders in [(pyramid.SIZING_PYRAMID, pyramid_df, pyramid_costs, pyramid_orders),
+                                        (pyramid.SIZING_FULL, full_df, full_costs, full_orders)]:
+        equity = frame["Equity"]
+        years = max((equity.index[-1] - equity.index[0]).days / 365.25, 1e-9)
+        in_trade = frame["Position"].gt(0)
+        rows.append({
+            "Entry": label,
+            "Total return": f"{(equity.iloc[-1] / float(account_size) - 1) * 100:.1f}%",
+            "Per year": f"{((equity.iloc[-1] / float(account_size)) ** (1 / years) - 1) * 100:.1f}%",
+            "Max drawdown": f"{(equity / equity.cummax() - 1).min() * 100:.1f}%",
+            "Avg invested (in trades)": f"{frame.loc[in_trade, 'Position'].mean() * 100:.0f}%" if in_trade.any() else "-",
+            "Orders": orders,
+            "Costs": f"${costs:,.0f}",
+        })
+    return pd.DataFrame(rows)
+
+
 def render_backtest(s):
     """Moving-average / signal-rule backtest of the chosen ticker with EPS, fundamentals, P/E and benchmark panels."""
 
@@ -7775,12 +7872,22 @@ def render_backtest(s):
                    if s.day_intraday_stop and (s.day_stop_pct or s.day_breakeven_pct) else ".")
                 + " Full position."
             )
+    pyramid_on = setup != "opening_bar" and getattr(s, "sizing", pyramid.SIZING_FULL) == pyramid.SIZING_PYRAMID
+    all_at_once = None
+    if pyramid_on:
+        rule_text = rule_text.replace(" Full position.", "")
+        rule_text += "\n\n**Entry:** " + pyramid.describe(s.pyramid_first_pct, s.pyramid_add_pct, s.pyramid_step_pct)
+        # The same signals entered all at once, to see what the pyramid changes.
+        full_s = SimpleNamespace(**{**vars(s), "sizing": pyramid.SIZING_FULL})
+        all_at_once = run_rule_positions(df, buy_condition, sell_condition, full_s)
+        all_at_once["Equity"], full_costs, full_orders = equity_with_costs(
+            all_at_once, account_size, s.commission_plan, s.slippage)
     if setup != "opening_bar":
         df = run_rule_positions(df, buy_condition, sell_condition, s)
 
         df["Returns"] = df["Close"].pct_change().fillna(0.0)
         df["Equity"], total_costs, orders = equity_with_costs(df, account_size, s.commission_plan, s.slippage)
-        df["Strat_Returns"] = df["Equity"].pct_change().fillna(0.0).where(df["Position"].eq(1) | df["Sell_Signal"]
+        df["Strat_Returns"] = df["Equity"].pct_change().fillna(0.0).where(df["Position"].gt(0) | df["Sell_Signal"]
                                                                            | df["Buy_Signal"], 0.0)
         rule_text += (f"\n\n**Costs:** ${total_costs:,.2f} over {orders} orders (broker fees + "
                       f"${s.slippage:.2f} a share slippage on each buy and sell).")
@@ -7802,6 +7909,10 @@ def render_backtest(s):
     else:
         metric_col3.metric("Positive Active Bars", f"{positive_active_bars:.1f}%")
     st.info(rule_text)
+    if all_at_once is not None:
+        st.markdown("**Pyramid vs all at once** (same signals and exits)")
+        st.dataframe(pyramid_comparison(df, all_at_once, account_size, total_costs, orders, full_costs, full_orders),
+                     hide_index=True, use_container_width=True)
     if setup != "opening_bar":
         with st.expander("Optimization"):
             render_optimizer(price_df, s)
@@ -7876,6 +7987,15 @@ def render_backtest(s):
                 hovertemplate="SELL signal<br>Date: %{x|%Y-%m-%d}<br>Price: %{y:.2f}<extra></extra>",
             ), row=1, col=1
         )
+        if "Add_Signal" in df:
+            add_points = df.loc[df["Add_Signal"]]
+            fig.add_trace(go.Scatter(
+                x=add_points.index, y=add_points["Close"], mode="markers", name="Add (pyramid)",
+                marker=dict(symbol="triangle-up", size=8, color="deepskyblue", line=dict(color="navy", width=1)),
+                customdata=add_points["Units"] * 100,
+                hovertemplate="Add<br>Date: %{x|%Y-%m-%d}<br>Price: %{y:.2f}<br>Now %{customdata:.0f}% of the "
+                "position<extra></extra>",
+            ), row=1, col=1)
 
     # Row 4: quarterly and TTM EPS
     eps_trace_added = False
@@ -8108,6 +8228,11 @@ def render_backtest(s):
             hovertemplate="Strategy Equity<br>Date: %{x|%Y-%m-%d}<br>Equity: $%{y:,.2f}<extra></extra>",
         ), row=2, col=1
     )
+    if all_at_once is not None:
+        fig.add_trace(go.Scatter(
+            x=all_at_once.index, y=all_at_once["Equity"], name="All at once", line=dict(color="gray", width=1.5, dash="dot"),
+            hovertemplate="All at once<br>Date: %{x|%Y-%m-%d}<br>Equity: $%{y:,.2f}<extra></extra>",
+        ), row=2, col=1)
 
     # Row 3: drawdown
     fig.add_trace(
