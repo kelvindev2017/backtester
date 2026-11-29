@@ -1215,9 +1215,9 @@ def test_portfolio_tab(offline):
     app = open_tab(app, "Portfolio")
     assert any(header.value == "Calendar years" for header in app.subheader)
     assert any(header.value == "Robustness checks" for header in app.subheader)
-    # A pyramid row: its step settings appear and the result is compared with entering all at once.
+    # A pyramid row: its step settings appear; the result table has no all-at-once row.
     assert app.number_input(key="portfolio_pyramid_step").value == 5.0
-    assert any("All at once" in frame.value.iloc[:, 0].astype(str).tolist() for frame in app.dataframe)
+    assert not any("All at once" in frame.value.iloc[:, 0].astype(str).tolist() for frame in app.dataframe)
     app.session_state["main_tab"] = "Portfolio"
     app.button(key="portfolio_tune_btn").click().run()
     assert not app.exception, app.exception

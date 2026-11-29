@@ -9376,11 +9376,6 @@ def render_portfolio():
         if returns.index[0] < cut - pd.Timedelta(days=180):
             periods[f"Portfolio, last {span}y"] = returns.loc[cut:]
             periods[f"{bench_name}, last {span}y"] = bench.loc[cut:]
-    if spec.pyramid:
-        # The same mix with the pyramid rows entering their full weight when the trend turns on.
-        plain = run_portfolio(dataclasses.replace(spec, pyramid=()), closes, cash, start=start).returns
-        periods = {"Portfolio": returns, "All at once": plain.reindex(returns.index).fillna(0.0),
-                   **{k: v for k, v in periods.items() if k != "Portfolio"}}
     table = portfolio_stats_table(periods, targets)
     st.dataframe(table.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
                  column_config={"": st.column_config.TextColumn("", pinned=True)})
