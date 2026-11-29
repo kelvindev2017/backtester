@@ -9137,7 +9137,10 @@ def portfolio_weights_table(spec, result, closes, account):
     rows.append({"Ticker": "Cash" if gross <= 1 else "Borrowed", "Note": "T-bills" if gross <= 1 else "margin",
                  "Target %": (1 - gross) * 100, "Held now %": (1 - float(held.sum())) * 100,
                  "Target $": (1 - gross) * account, "Shares": np.nan, "Last close": np.nan, "Trend": ""})
-    return pd.DataFrame(rows)
+    table = pd.DataFrame(rows)
+    for column in ["Target %", "Held now %", "Target $", "Shares", "Last close"]:
+        table[column] = pd.to_numeric(table[column], errors="coerce").astype(float)
+    return table
 
 
 def render_portfolio():
@@ -9243,6 +9246,8 @@ def render_portfolio():
                                        "Shares": "{:,.1f}", "Last close": "{:,.2f}"}, na_rep=""),
                  hide_index=True, width="stretch", column_config={"Ticker": st.column_config.TextColumn("Ticker", pinned=True)})
 
+    render_portfolio_robustness(spec, result, bench, bench_name, cash, targets)
+
     with st.expander("Where each ticker's history comes from"):
         shown = result.sources.copy()
         for column in ["Own prices from", "With stand-ins from"]:
@@ -9255,6 +9260,58 @@ def render_portfolio():
     with st.expander("All presets compared"):
         if st.toggle("Run every preset", key="portfolio_compare_btn"):
             render_portfolio_presets(cash, targets, start)
+
+
+def render_portfolio_robustness(spec, result, bench, bench_name, cash, targets):
+    """Tests that ask whether the result is luck or fitting: Monte Carlo histories, nearby settings, two halves."""
+
+    st.subheader("Robustness checks")
+    st.caption("A backtest is one history and one set of settings. These checks ask how much of the result could be "
+               "luck of the order of events or of the exact settings chosen.")
+    returns = result.returns
+    min_return, max_dd, max_year_dd = targets
+    summaries = {}
+    for name, series in (("Portfolio", returns), (f"{bench_name} buy & hold", bench)):
+        summaries[name] = portfolio.monte_carlo_summary(portfolio.monte_carlo(series), *targets)
+    if all(summaries.values()):
+        st.markdown("**Monte Carlo: 500 reshuffled histories**")
+        table = pd.DataFrame(summaries).T
+        shown = pd.DataFrame({
+            "Return %/yr (median)": table["Return %/yr, median"],
+            "Return %/yr (bad 5%)": table["Return %/yr, bad 5%"],
+            "Max drawdown % (median)": table["Max drawdown %, median"],
+            "Max drawdown % (bad 5%)": table["Max drawdown %, bad 5%"],
+            "Worst year's drawdown % (median)": table["Worst year's drawdown %, median"],
+            "Worst year's drawdown % (bad 5%)": table["Worst year's drawdown %, bad 5%"],
+            "Return target met % of paths": table["Return target met %"],
+            "Max drawdown target met % of paths": table["Max drawdown target met %"],
+            "Yearly drawdown target met % of paths": table["Yearly drawdown target met %"],
+            "All three met % of paths": table["All three met %"],
+        }).reset_index(names="")
+        st.dataframe(shown.style.format({c: "{:+.1f}" if "Return" in c and "met" not in c else "{:.1f}"
+                                         if "met" not in c else "{:.0f}" for c in shown.columns if c}),
+                     hide_index=True, width="stretch", column_config={"": st.column_config.TextColumn("", pinned=True)})
+        real = portfolio.stats(returns)
+        st.caption(
+            f"Each path is the same days cut into 1-month pieces and put back in a random order, so calm and wild "
+            f"spells land differently. Bad 5% = the 25th worst of 500. The real history had a worst fall of "
+            f"{real['Max drawdown %']:.1f}%; half the reshuffled ones fell more than "
+            f"{-summaries['Portfolio']['Max drawdown %, median']:.1f}%. Plan for the bad-5% numbers, not the backtest's.")
+
+    rows = {"As set": returns}
+    for label, variant in portfolio.nearby_specs(spec):
+        rows[label] = portfolio.simulate(result.prices, cash, variant, start=returns.index[0])[0]
+    middle = returns.index[len(returns) // 2]
+    rows[f"First half (to {middle:%b %Y})"] = returns.loc[:middle]
+    rows[f"Second half (from {middle:%b %Y})"] = returns.loc[middle:]
+    st.markdown("**Nearby settings and the two halves**")
+    nearby = portfolio_stats_table(rows, targets).drop(columns=["From"], errors="ignore")
+    st.dataframe(nearby.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
+                 height=35 * (len(nearby) + 1) + 3,
+                 column_config={"": st.column_config.TextColumn("", pinned=True)})
+    st.caption("If small changes to the rules or a slower or faster rebalance change the result a lot, the settings "
+               "were probably fitted to the past. The two halves should both look acceptable; a result that comes "
+               "from one half only is weaker.")
 
 
 def render_portfolio_presets(cash, targets, start):

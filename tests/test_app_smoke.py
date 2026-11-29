@@ -1213,3 +1213,4 @@ def test_portfolio_tab(offline):
           "Vol target %": 12.0, "Stand-ins": ""}])
     app = open_tab(app, "Portfolio")
     assert any(header.value == "Calendar years" for header in app.subheader)
+    assert any(header.value == "Robustness checks" for header in app.subheader)

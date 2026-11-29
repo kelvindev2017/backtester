@@ -138,3 +138,27 @@ def test_fixed_rows_are_separate_and_inverse_rows_share_a_target():
     assert group.vol_target == 0.08 and group.max_exposure == 1.5
     assert any("D" in n for n in notes) and any("E trend lines" in n for n in notes)
     assert [h.ticker for h in spec.holdings] == ["A", "A", "B", "C", "E"]
+
+
+def test_monte_carlo_keeps_the_days_and_varies_the_order():
+    px = closes()
+    returns = px["WILD"].pct_change().dropna()
+    paths = pf.monte_carlo(returns, n_paths=200, seed=3)
+    assert len(paths) == 200
+    real = pf.stats(returns)
+    assert paths["Max drawdown %"].min() < paths["Max drawdown %"].max()
+    assert paths["Return %/yr"].median() == pytest.approx(real["Return %/yr"], abs=15)
+    summary = pf.monte_carlo_summary(paths, 10, 10, 15)
+    assert 0 <= summary["All three met %"] <= summary["Return target met %"] <= 100
+    assert summary["Max drawdown %, bad 5%"] <= summary["Max drawdown %, median"]
+
+
+def test_nearby_settings_only_vary_rules_in_use():
+    plain = pf.preset_spec("5-ETF mix")
+    labels = [label for label, _ in pf.nearby_specs(plain)]
+    assert labels == ["Rebalance monthly", "Rebalance yearly", "Trading costs x3"]
+    study = pf.preset_spec("Low drawdown (study): QQQ trend + risk parity")
+    variants = dict(pf.nearby_specs(study))
+    assert variants["Trend lines 25% longer"].holdings[0].trend_lines == ((250, 1.0),)
+    assert study.holdings[0].trend_lines == ((200, 1.0),)          # the original is untouched
+    assert variants["Rebalance daily"].rebalance == "D"
