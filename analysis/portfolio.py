@@ -491,3 +491,110 @@ PRESETS = {
                       "Note": "7-10y Treasuries"}],
         "rebalance": "Monthly"},
 }
+
+
+# ------------------------------------------------------------------ robustness checks
+def _path_stats(paths):
+    """Return a year, worst fall and worst fall inside a 252-day block, for each row of daily returns (in %)."""
+
+    equity = np.cumprod(1 + paths, axis=1)
+    years = paths.shape[1] / TRADING_DAYS
+    cagr = (np.clip(equity[:, -1], 1e-9, None) ** (1 / years) - 1) * 100
+    peak = np.maximum.accumulate(np.maximum(equity, 1.0), axis=1)
+    max_dd = (equity / peak - 1).min(axis=1) * 100
+    whole = paths.shape[1] // TRADING_DAYS
+    year_dd = max_dd.copy()
+    if whole:
+        blocks = paths[:, :whole * TRADING_DAYS].reshape(len(paths), whole, TRADING_DAYS)
+        eq = np.cumprod(1 + blocks, axis=2)
+        pk = np.maximum.accumulate(np.maximum(eq, 1.0), axis=2)
+        year_dd = (eq / pk - 1).min(axis=2).min(axis=1) * 100
+    return cagr, max_dd, year_dd
+
+
+def monte_carlo(returns, n_paths=500, block=21, seed=0):
+    """Block bootstrap: ``n_paths`` new histories as long as the real one, made of random ``block``-day pieces of it.
+
+    The pieces keep a month of the real day-to-day pattern (calm and wild spells stay together); their order is new,
+    so each path is one way the same days could have come. Returns a DataFrame with a row per path.
+    """
+
+    r = returns.dropna().to_numpy()
+    n = len(r)
+    if n < block * 4:
+        return pd.DataFrame()
+    rng = np.random.default_rng(seed)
+    pieces = int(np.ceil(n / block))
+    starts = rng.integers(0, n - block + 1, size=(n_paths, pieces))
+    index = (starts[:, :, None] + np.arange(block)[None, None, :]).reshape(n_paths, -1)[:, :n]
+    cagr, max_dd, year_dd = _path_stats(r[index])
+    return pd.DataFrame({"Return %/yr": cagr, "Max drawdown %": max_dd, "Worst year's drawdown %": year_dd})
+
+
+def monte_carlo_summary(paths, min_return, max_dd, max_year_dd):
+    """Typical and bad-luck outcomes of the paths, and how often each target (and all three) was met."""
+
+    if paths.empty:
+        return {}
+    meets = pd.DataFrame({
+        "Return": paths["Return %/yr"] > min_return,
+        "Max drawdown": paths["Max drawdown %"] > -max_dd,
+        "Yearly drawdown": paths["Worst year's drawdown %"] > -max_year_dd,
+    })
+    return {
+        "Return %/yr, median": paths["Return %/yr"].median(),
+        "Return %/yr, bad 5%": paths["Return %/yr"].quantile(0.05),
+        "Max drawdown %, median": paths["Max drawdown %"].median(),
+        "Max drawdown %, bad 5%": paths["Max drawdown %"].quantile(0.05),
+        "Worst year's drawdown %, median": paths["Worst year's drawdown %"].median(),
+        "Worst year's drawdown %, bad 5%": paths["Worst year's drawdown %"].quantile(0.05),
+        "Return target met %": meets["Return"].mean() * 100,
+        "Max drawdown target met %": meets["Max drawdown"].mean() * 100,
+        "Yearly drawdown target met %": meets["Yearly drawdown"].mean() * 100,
+        "All three met %": meets.all(axis=1).mean() * 100,
+    }
+
+
+_REBALANCE_ORDER = ["D", "W", "M", "Q", "Y"]
+_REBALANCE_NAMES = {code: name for name, code in REBALANCE_CHOICES.items()}
+
+
+def _scaled_lines(lines, factor):
+    return tuple((max(2, int(round(days * factor))), share) for days, share in lines)
+
+
+def nearby_specs(spec):
+    """Variants of ``spec`` a little away from the chosen settings: (name, spec) pairs; only rules the spec uses."""
+
+    variants = []
+
+    def clone(**changes):
+        from copy import deepcopy
+        new = deepcopy(spec)
+        for key, value in changes.items():
+            setattr(new, key, value)
+        return new
+
+    if any(h.trend_lines for h in spec.holdings):
+        for factor, label in ((0.75, "Trend lines 25% shorter"), (1.25, "Trend lines 25% longer")):
+            new = clone()
+            for h in new.holdings:
+                h.trend_lines = _scaled_lines(h.trend_lines, factor)
+            variants.append((label, new))
+        new = clone()
+        for h in new.holdings:
+            h.trend_lines = ()
+        variants.append(("No trend lines", new))
+    if any(rule.vol_target > 0 for rule in spec.sleeves.values()):
+        for factor, label in ((0.75, "Vol targets 25% lower"), (1.25, "Vol targets 25% higher")):
+            new = clone()
+            for rule in new.sleeves.values():
+                rule.vol_target *= factor
+            variants.append((label, new))
+    position = _REBALANCE_ORDER.index(spec.rebalance)
+    for step in (-1, 1):
+        if 0 <= position + step < len(_REBALANCE_ORDER):
+            code = _REBALANCE_ORDER[position + step]
+            variants.append((f"Rebalance {_REBALANCE_NAMES[code].split(' ')[0].lower()}", clone(rebalance=code)))
+    variants.append(("Trading costs x3", clone(cost=spec.cost * 3 if spec.cost > 0 else 0.003)))
+    return variants
