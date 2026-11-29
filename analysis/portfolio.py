@@ -274,8 +274,11 @@ def rebalance_flags(index, freq):
     return flags
 
 
-def simulate(prices, cash, spec, start=None):
+def simulate(prices, cash, spec, start=None, skip_share=0.0, seed=0):
     """Daily returns of the portfolio, the weights held at each close (after trading) and the targets.
+
+    ``skip_share``: miss that share of the rebalance days at random (a robustness test: trades that did not
+    happen); ``seed`` picks which.
 
     ``cash``: daily T-bill return (a fraction per day) by date. ``start``: first day to hold anything; by
     default the first day every ticker has a price and every rule has its look-back.
@@ -299,6 +302,8 @@ def simulate(prices, cash, spec, start=None):
     c = cash.reindex(index).ffill().fillna(0).to_numpy()
     T = targets.reindex(index).fillna(0).to_numpy()
     flags = rebalance_flags(index, spec.rebalance)
+    if skip_share > 0:
+        flags = flags & (np.random.default_rng(seed).random(len(flags)) >= skip_share)
     held = np.zeros_like(T)
     out = np.zeros(len(index))
     h = T[0].copy()                                          # bought at the first day's close
@@ -598,3 +603,161 @@ def nearby_specs(spec):
             variants.append((f"Rebalance {_REBALANCE_NAMES[code].split(' ')[0].lower()}", clone(rebalance=code)))
     variants.append(("Trading costs x3", clone(cost=spec.cost * 3 if spec.cost > 0 else 0.003)))
     return variants
+
+
+# ------------------------------------------------------------------ tuning with a forward check, and swaps
+TREND_FACTORS = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
+VOL_FACTORS = (0.5, 0.75, 1.0, 1.25, 1.5)
+TUNE_REBALANCES = ("D", "W", "M")
+OBJECTIVES = {
+    "Return / max drawdown": lambda s: s["Return %/yr"] / -s["Max drawdown %"] if s["Max drawdown %"] < 0 else np.nan,
+    "Sharpe": lambda s: s["Sharpe"],
+    "Return %/yr": lambda s: s["Return %/yr"],
+}
+
+
+def adjusted_spec(spec, trend_factor=1.0, vol_factor=1.0, rebalance=None):
+    """A copy of ``spec`` with every trend line's length and every volatility target scaled, and another schedule."""
+
+    from copy import deepcopy
+    new = deepcopy(spec)
+    for h in new.holdings:
+        h.trend_lines = _scaled_lines(h.trend_lines, trend_factor)
+    for rule in new.sleeves.values():
+        rule.vol_target *= vol_factor
+    if rebalance:
+        new.rebalance = rebalance
+    return new
+
+
+def tuning_grid(spec):
+    """The settings the search tries: only the knobs this portfolio uses (trend lines, vol targets, schedule)."""
+
+    trends = TREND_FACTORS if any(h.trend_lines for h in spec.holdings) else (1.0,)
+    vols = VOL_FACTORS if any(rule.vol_target > 0 for rule in spec.sleeves.values()) else (1.0,)
+    return [(t, v, r) for t in trends for v in vols for r in TUNE_REBALANCES]
+
+
+def grid_returns(prices, cash, spec, start=None):
+    """Daily returns of every grid setting over the whole history: {(trend x, vol x, rebalance): returns}."""
+
+    out = {}
+    for trend_factor, vol_factor, rebalance in tuning_grid(spec):
+        returns = simulate(prices, cash, adjusted_spec(spec, trend_factor, vol_factor, rebalance), start=start)[0]
+        if not returns.empty:
+            out[(trend_factor, vol_factor, rebalance)] = returns
+    return out
+
+
+def _score(returns, objective):
+    """The objective from the few numbers it needs (a fast stand-in for ``stats``)."""
+
+    r = returns.dropna().to_numpy()
+    if len(r) < 20:
+        return np.nan
+    equity = np.cumprod(1 + r)
+    peak = np.maximum.accumulate(np.maximum(equity, 1.0))
+    row = {"Return %/yr": (max(equity[-1], 1e-9) ** (TRADING_DAYS / len(r)) - 1) * 100,
+           "Max drawdown %": (equity / peak - 1).min() * 100,
+           "Sharpe": r.mean() / r.std() * np.sqrt(TRADING_DAYS) if r.std() > 0 else np.nan}
+    return OBJECTIVES[objective](row)
+
+
+def tune_and_forward(grid, spec, tune_end, objective="Return / max drawdown"):
+    """Each grid setting scored on the tuning part (to ``tune_end``) and, separately, on the forward part after it,
+    which the choice never saw. One row per setting, best tuning score first."""
+
+    rows = []
+    for (trend_factor, vol_factor, rebalance), returns in grid.items():
+        tune, forward = returns.loc[:tune_end], returns.loc[tune_end:].iloc[1:]
+        st, sf = stats(tune), stats(forward)
+        if not st or not sf:
+            continue
+        rows.append({
+            "Trend lines x": trend_factor, "Vol target x": vol_factor, "Rebalance": _REBALANCE_NAMES[rebalance],
+            "As set": trend_factor == 1.0 and vol_factor == 1.0 and rebalance == spec.rebalance,
+            "Tuning score": OBJECTIVES[objective](st), "Tuning return %/yr": st["Return %/yr"],
+            "Tuning max drawdown %": st["Max drawdown %"],
+            "Forward score": OBJECTIVES[objective](sf), "Forward return %/yr": sf["Return %/yr"],
+            "Forward max drawdown %": sf["Max drawdown %"],
+            "Forward worst year's drawdown %": sf["Worst year's drawdown %"],
+        })
+    table = pd.DataFrame(rows)
+    if table.empty:
+        return table
+    table["Tuning rank"] = table["Tuning score"].rank(ascending=False, method="min")
+    table["Forward rank"] = table["Forward score"].rank(ascending=False, method="min")
+    return table.sort_values("Tuning score", ascending=False).reset_index(drop=True)
+
+
+def walk_forward(grid, objective="Return / max drawdown", min_years=5):
+    """Anchored walk-forward: at the start of each calendar year, pick the grid setting with the best score on
+    every earlier day, and take its returns for that year only. Returns (stitched daily returns, picks by year).
+
+    The first ``min_years`` years are only for choosing. Switching settings at a year's start is not charged a
+    trade of its own (the picked setting's own trades are).
+    """
+
+    if not grid:
+        return pd.Series(dtype=float), pd.DataFrame()
+    first = min(r.index[0] for r in grid.values())
+    years = sorted({d.year for r in grid.values() for d in r.index})
+    pieces, picks = [], []
+    for year in years:
+        if year < first.year + min_years:
+            continue
+        cutoff = pd.Timestamp(f"{year}-01-01")
+        scores = {key: _score(r.loc[:cutoff - pd.Timedelta(days=1)], objective) for key, r in grid.items()}
+        scores = {key: value for key, value in scores.items() if pd.notna(value)}
+        if not scores:
+            continue
+        best = max(scores, key=scores.get)
+        piece = grid[best].loc[str(year)]
+        if piece.empty:
+            continue
+        pieces.append(piece)
+        picks.append({"Year": str(year), "Trend lines x": best[0], "Vol target x": best[1],
+                      "Rebalance": _REBALANCE_NAMES[best[2]], "Return %": ((1 + piece).prod() - 1) * 100})
+    if not pieces:
+        return pd.Series(dtype=float), pd.DataFrame()
+    return pd.concat(pieces), pd.DataFrame(picks)
+
+
+SIMILAR_FUNDS = {
+    "QQQ": ["SPY", "VGT", "IWM"], "SPY": ["VTI", "RSP", "IWM"], "SPYM": ["VTI", "RSP"], "VOO": ["VTI", "RSP"],
+    "IVV": ["VTI", "RSP"], "TLT": ["IEF", "EDV"], "IEF": ["TLT", "SHY"], "GLD": ["IAU", "SLV", "GC=F"],
+    "SPMO": ["MTUM", "QQQ"], "MTUM": ["SPMO", "QQQ"], "AVUV": ["IJS", "VBR", "IWN"], "SOXX": ["SMH", "XSD"],
+    "SMH": ["SOXX", "XSD"], "VXUS": ["VEU", "EFA", "ACWX"], "EFA": ["VEA", "VXUS"], "IWM": ["IJR", "VB"],
+}
+
+
+def swap_suggestions(spec):
+    """'QQQ>SPY, QQQ>VGT, ...': similar funds to try in place of each holding (from a small built-in list)."""
+
+    pairs = [f"{h.ticker}>{alt}" for h in spec.holdings for alt in SIMILAR_FUNDS.get(h.ticker, [])[:2]]
+    return ", ".join(dict.fromkeys(pairs))
+
+
+def parse_swaps(text):
+    """'QQQ>SPY, TLT>IEF' -> [('QQQ', 'SPY'), ('TLT', 'IEF')]; '=' or '->' also work."""
+
+    swaps = []
+    for part in str(text or "").replace(";", ",").split(","):
+        part = part.replace("->", ">").replace("=", ">")
+        if ">" not in part:
+            continue
+        old, new = (side.strip().upper() for side in part.split(">", 1))
+        if old and new and old != new:
+            swaps.append((old, new))
+    return list(dict.fromkeys(swaps))
+
+
+def swapped_spec(spec, old, new):
+    """A copy of ``spec`` with ``old`` replaced by ``new`` everywhere (no stand-ins: the new fund's own history)."""
+
+    from copy import deepcopy
+    out = deepcopy(spec)
+    for h in out.holdings:
+        if h.ticker == old:
+            h.ticker, h.stand_ins = new, ()
+    return out

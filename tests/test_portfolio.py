@@ -162,3 +162,29 @@ def test_nearby_settings_only_vary_rules_in_use():
     assert variants["Trend lines 25% longer"].holdings[0].trend_lines == ((250, 1.0),)
     assert study.holdings[0].trend_lines == ((200, 1.0),)          # the original is untouched
     assert variants["Rebalance daily"].rebalance == "D"
+
+
+def test_tuning_forward_and_walk_forward():
+    px = closes(n=1600)
+    spec = pf.PortfolioSpec([pf.Holding("WILD", 0.5, trend_lines=((50, 1.0),)), pf.Holding("CALM", 0.5)])
+    cash = pd.Series(0.0, index=px.index)
+    grid = pf.grid_returns(px, cash, spec)
+    assert len(grid) == len(pf.TREND_FACTORS) * len(pf.TUNE_REBALANCES)      # no vol target: not varied
+    table = pf.tune_and_forward(grid, spec, px.index[1000])
+    assert table["As set"].sum() == 1 and table["Tuning rank"].iloc[0] == 1
+    walked, picks = pf.walk_forward(grid, min_years=2)
+    assert walked.index[0].year == min(r.index[0] for r in grid.values()).year + 2
+    assert walked.index.is_unique and len(picks) == walked.index.year.nunique()
+
+
+def test_missed_rebalances_and_swaps():
+    px = closes()
+    spec = pf.PortfolioSpec([pf.Holding("WILD", 0.5), pf.Holding("CALM", 0.5)], rebalance="D")
+    cash = pd.Series(0.0, index=px.index)
+    full = pf.simulate(px, cash, spec)[0]
+    missed = pf.simulate(px, cash, spec, skip_share=0.5, seed=1)[0]
+    assert not np.allclose(full, missed)
+    assert pf.parse_swaps("QQQ>SPY; tlt=ief, GLD->IAU, junk") == [("QQQ", "SPY"), ("TLT", "IEF"), ("GLD", "IAU")]
+    swapped = pf.swapped_spec(pf.preset_spec("5-ETF mix"), "VXUS", "EFA")
+    assert "EFA" in swapped.tickers() and "VXUS" not in swapped.tickers()
+    assert "QQQ>SPY" in pf.swap_suggestions(pf.preset_spec("Low drawdown (study): QQQ trend + risk parity"))
