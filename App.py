@@ -9095,7 +9095,17 @@ PORTFOLIO_DEFAULT_PRESET = "Low drawdown (study): QQQ trend + risk parity"
 PORTFOLIO_HISTORY = {"All": None, "20y": 20, "10y": 10, "5y": 5, "3y": 3}
 PORTFOLIO_DEFAULTS = {"portfolio_cost": 0.1, "portfolio_history": "All", "portfolio_benchmark": "SPY",
                       "portfolio_account": 100_000, "portfolio_target_return": 10.0, "portfolio_target_dd": 10.0,
-                      "portfolio_target_year_dd": 15.0}
+                      "portfolio_target_year_dd": 15.0, "portfolio_entry": pyramid.SIZING_FULL,
+                      "portfolio_pyramid_first": 25.0, "portfolio_pyramid_add": 25.0, "portfolio_pyramid_step": 5.0}
+
+
+def portfolio_pyramid_steps():
+    """(first %, each add %, add every +%) when the Livermore entry is chosen, else ()."""
+
+    if st.session_state.get("portfolio_entry") != pyramid.SIZING_PYRAMID:
+        return ()
+    return tuple(float(st.session_state.get(key, PORTFOLIO_DEFAULTS[key]))
+                 for key in ("portfolio_pyramid_first", "portfolio_pyramid_add", "portfolio_pyramid_step"))
 
 
 def portfolio_version():
@@ -9122,7 +9132,7 @@ def portfolio_spec_from_table(holdings):
         rows, rebalance=portfolio.REBALANCE_CHOICES[st.session_state.get("portfolio_rebalance", "Weekly (Friday)")],
         leverage=float(st.session_state.get("portfolio_leverage", 1.0)),
         cost=float(st.session_state.get("portfolio_cost", 0.1)) / 100,
-        band=float(st.session_state.get("portfolio_band", 0.0)) / 100)
+        band=float(st.session_state.get("portfolio_band", 0.0)) / 100, pyramid=portfolio_pyramid_steps())
 
 
 def render_portfolio_table():
@@ -9299,6 +9309,21 @@ def render_portfolio():
                         key="portfolio_band",
                         help="0 = always trade back to the targets on rebalance days. 2 trades only when some "
                              "holding is more than 2 points away from its target.")
+        st.radio("Entry on trend lines", pyramid.SIZING_OPTIONS, key="portfolio_entry", horizontal=True,
+                 help="For holdings with trend lines. All at once: the whole weight when the trend turns on. "
+                      "Pyramid (Livermore): a first part when it turns on, more only after the price rises above "
+                      "that day's close; never adds on a loss. Holdings without trend lines are always held in full.")
+        if st.session_state.get("portfolio_entry") == pyramid.SIZING_PYRAMID:
+            columns = st.columns(3)
+            columns[0].number_input("First buy %", 5.0, 100.0, step=5.0, key="portfolio_pyramid_first",
+                                    help="Share of the holding's weight bought when its trend turns on.")
+            columns[1].number_input("Each add %", 5.0, 100.0, step=5.0, key="portfolio_pyramid_add",
+                                    help="Share of the weight added at each step, until the full weight.")
+            columns[2].number_input("Add every +%", 0.5, 50.0, step=0.5, key="portfolio_pyramid_step",
+                                    help="Gain above the close on the day the trend turned on, for each add.")
+            st.caption(pyramid.describe(*portfolio_pyramid_steps()).replace("position", "weight")
+                       .replace("at the signal", "when the trend turns on")
+                       .replace("The exit sells everything.", "All of it is sold when every trend line is off."))
         st.select_slider("History", list(PORTFOLIO_HISTORY), key="portfolio_history")
         st.text_input("Compare with (buy & hold)", key="portfolio_benchmark")
         st.number_input("Account size ($)", 0, 100_000_000, step=10_000, key="portfolio_account")
@@ -9353,6 +9378,14 @@ def render_portfolio():
         if returns.index[0] < cut - pd.Timedelta(days=180):
             periods[f"Portfolio, last {span}y"] = returns.loc[cut:]
             periods[f"{bench_name}, last {span}y"] = bench.loc[cut:]
+    if spec.pyramid:
+        if any(h.trend_lines for h in spec.holdings):
+            # The same mix entering each holding's full weight when its trend turns on, to see what the pyramid changes.
+            plain = run_portfolio(dataclasses.replace(spec, pyramid=()), closes, cash, start=start).returns
+            periods = {"Portfolio": returns, "All at once": plain.reindex(returns.index).fillna(0.0),
+                       **{k: v for k, v in periods.items() if k != "Portfolio"}}
+        else:
+            st.caption("The Livermore entry acts on holdings with trend lines; none has any, so it changes nothing.")
     table = portfolio_stats_table(periods, targets)
     st.dataframe(table.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
                  column_config={"": st.column_config.TextColumn("", pinned=True)})
@@ -9462,7 +9495,7 @@ def render_portfolio_robustness(spec, result, bench, bench_name, cash, targets):
 def portfolio_signature(spec, start):
     return json.dumps([dataclasses.asdict(h) for h in spec.holdings] + [
         {k: dataclasses.asdict(v) for k, v in spec.sleeves.items()}, spec.rebalance, spec.leverage, spec.cost,
-        spec.band, str(start)], default=str)
+        spec.band, list(spec.pyramid), str(start)], default=str)
 
 
 def render_portfolio_tuning(spec, result, closes, cash, targets, start):

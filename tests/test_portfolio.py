@@ -188,3 +188,34 @@ def test_missed_rebalances_and_swaps():
     swapped = pf.swapped_spec(pf.preset_spec("5-ETF mix"), "VXUS", "EFA")
     assert "EFA" in swapped.tickers() and "VXUS" not in swapped.tickers()
     assert "QQQ>SPY" in pf.swap_suggestions(pf.preset_spec("Low drawdown (study): QQQ trend + risk parity"))
+
+
+def test_pyramid_entry_builds_trend_holdings_in_steps():
+    import numpy as np
+    import pandas as pd
+    from analysis import portfolio as pf
+
+    index = pd.bdate_range("2020-01-01", periods=60)
+    # Flat at 100 under its 5-day line, then a steady climb: the trend turns on, then the close passes +5%, +10%.
+    price = pd.Series(np.r_[np.linspace(105, 100, 20), 100 * 1.01 ** np.arange(1, 41)], index=index)
+    prices = pd.DataFrame({"AAA": price})
+    holding = pf.Holding("AAA", 1.0, trend_lines=((5, 1.0),))
+    plain = pf.target_weights(prices, pf.PortfolioSpec([holding]))["AAA"]
+    built = pf.target_weights(prices, pf.PortfolioSpec([holding], pyramid=(25, 25, 5)))["AAA"]
+    on = plain.gt(0).idxmax()
+    assert plain[on] == 1.0 and built[on] == 0.25
+    entry = price[on]
+    first_add = price.index[(price >= entry * 1.05) & (price.index > on)][0]
+    assert built[first_add] == 0.5 and built[:first_add].iloc[:-1].max() == 0.25
+    assert built.iloc[-1] == 1.0
+    # No trend lines: always held in full, the pyramid does nothing.
+    flat = pf.target_weights(prices, pf.PortfolioSpec([pf.Holding("AAA", 1.0)], pyramid=(25, 25, 5)))["AAA"]
+    assert (flat.dropna() == 1.0).all()
+
+
+def test_spec_from_rows_carries_pyramid():
+    from analysis import portfolio as pf
+
+    rows = [{"Ticker": "SPY", "Weight %": 100, "Weighting": "Fixed", "Trend lines": "200"}]
+    spec, _ = pf.spec_from_rows(rows, pyramid=(25, 25, 5))
+    assert spec.pyramid == (25, 25, 5)

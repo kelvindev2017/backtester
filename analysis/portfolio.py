@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from analysis.pyramid import pyramid_units
+
 TRADING_DAYS = 252
 INVERSE_VOL_SPAN = 63
 VOL_TARGET_SPAN = 20
@@ -63,6 +65,7 @@ class PortfolioSpec:
     cost: float = 0.001
     borrow_spread: float = 0.005
     band: float = 0.0             # skip a rebalance when no weight is further than this from its target
+    pyramid: tuple = ()           # (first %, each add %, add every +%): Livermore entry on trend-line holdings
 
     def sleeve_of(self, holding):
         return holding.sleeve or holding.ticker
@@ -139,6 +142,20 @@ def trend_share(price, lines):
         above = price > price.rolling(days, min_periods=days).mean()
         kept += share * above.astype(float)
     return kept
+
+
+def pyramid_share(price, kept, steps):
+    """Livermore entry on a trend-line holding: the share of its weight built up so far (1 when ``steps`` is off).
+
+    Each time the holding turns on (``kept`` goes from 0 to above 0) is an entry at that close: ``first`` % of the
+    weight, then ``add`` % more each time the close is another ``step`` % above that entry close, never below it.
+    It drops to 0 when every trend line is off.
+    """
+
+    if not steps:
+        return pd.Series(1.0, index=price.index)
+    units, _ = pyramid_units(price.to_numpy(dtype=float), (kept > 0).to_numpy(), *steps)
+    return pd.Series(units, index=price.index)
 
 
 # ------------------------------------------------------------------ prices
@@ -245,7 +262,8 @@ def target_weights(prices, spec):
         # Trend lines: each slice is kept only while the close is above its line; the rest goes to cash.
         for i, h in enumerate(members):
             if h.trend_lines:
-                base[i] = base[i] * trend_share(prices[h.ticker], h.trend_lines)
+                kept = trend_share(prices[h.ticker], h.trend_lines)
+                base[i] = base[i] * kept * pyramid_share(prices[h.ticker], kept, spec.pyramid)
         base = base.fillna(0.0)
         if rule.vol_target > 0:
             book = sum((base[i].shift(1) * returns[h.ticker]).fillna(0) for i, h in enumerate(members))
@@ -401,7 +419,7 @@ COLUMNS = ["Ticker", "Weight %", "Note", "Weighting", "Trend lines", "Vola targe
 INVERSE_GROUP = "Inverse volatility"
 
 
-def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
+def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0, pyramid=()):
     """A PortfolioSpec from one table of holdings (dicts with COLUMNS), and the rows left out or changed, and why.
 
     A "Fixed" row is a holding on its own: its weight as typed, its own volatility target. All "Inverse volatility"
@@ -438,7 +456,7 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
         holdings.append(Holding(ticker=ticker, weight=float(weight) / 100, sleeve=sleeve, trend_lines=lines,
                                 stand_ins=parse_stand_ins(row.get("Stand-ins")), note=str(row.get("Note") or "")))
     spec = PortfolioSpec(holdings=holdings, sleeves=sleeves, rebalance=rebalance, leverage=leverage, cost=cost,
-                         band=band)
+                         band=band, pyramid=tuple(pyramid or ()))
     return spec, notes
 
 
