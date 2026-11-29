@@ -1210,7 +1210,12 @@ def test_portfolio_tab(offline):
     app.session_state["portfolio_holdings"] = pd.DataFrame(
         [{"Ticker": "SPYM", "Weight %": 60.0, "Note": "Base", "Trend lines": "20, 200", "Stand-ins": "SPY"},
          {"Ticker": "VXUS", "Weight %": 40.0, "Note": "Non-US", "Weighting": "Inverse volatility", "Trend lines": "",
-          "Vol target %": 12.0, "Stand-ins": ""}])
+          "Vola target %": 12.0, "Stand-ins": ""}])
     app = open_tab(app, "Portfolio")
     assert any(header.value == "Calendar years" for header in app.subheader)
     assert any(header.value == "Robustness checks" for header in app.subheader)
+    app.session_state["main_tab"] = "Portfolio"
+    app.button(key="portfolio_tune_btn").click().run()
+    assert not app.exception, app.exception
+    shown = " ".join(element.value for element in app.markdown)
+    assert "Optimization: tuned to" in shown and "Walk-forward" in shown

@@ -8995,7 +8995,9 @@ def portfolio_spec_from_table(holdings):
 def render_portfolio_table():
     """The holdings editor; returns the table as it now stands."""
 
-    holdings = st.session_state["portfolio_holdings"].reindex(columns=portfolio.COLUMNS)
+    # Tables saved before the column was renamed keep their values.
+    holdings = st.session_state["portfolio_holdings"].rename(columns={"Vol target %": "Vola target %"}) \
+        .reindex(columns=portfolio.COLUMNS)
     st.markdown("**Holdings**")
     edited = st.data_editor(
         holdings, hide_index=True, width="stretch", num_rows="dynamic",
@@ -9017,8 +9019,8 @@ def render_portfolio_table():
                      "the close is above its line and sits in cash below it. '200' = all on or all off around the "
                      "200-day line. '20, 50, 100, 200' = 25% per line, so the position steps down as the shorter "
                      "trends turn first. '50:40, 200:60' = unequal slices. Blank = always held."),
-            "Vol target %": st.column_config.NumberColumn(
-                "Vol target %", min_value=0.0, max_value=100.0, format="%.1f",
+            "Vola target %": st.column_config.NumberColumn(
+                "Vola target %", min_value=0.0, max_value=100.0, format="%.1f",
                 help="Scale the holding so its recent volatility (20-day) is this much a year; the rest sits in cash. "
                      "0 = off. The Inverse volatility group shares one target: the first one given on its rows."),
             "Max exposure %": st.column_config.NumberColumn(
@@ -9243,10 +9245,11 @@ def render_portfolio():
                f"{'' if spec.band == 0 else f', if any holding is more than {spec.band * 100:g} points off'}). "
                "Held now = the weights after drifting since the last rebalance.")
     st.dataframe(weights.style.format({"Target %": "{:.1f}", "Held now %": "{:.1f}", "Target $": "{:,.0f}",
-                                       "Shares": "{:,.1f}", "Last close": "{:,.2f}"}, na_rep=""),
+                                       "Shares": "{:,.1f}", "Last close": "{:,.2f}"}, na_rep="-"),
                  hide_index=True, width="stretch", column_config={"Ticker": st.column_config.TextColumn("Ticker", pinned=True)})
 
     render_portfolio_robustness(spec, result, bench, bench_name, cash, targets)
+    render_portfolio_tuning(spec, result, closes, cash, targets, start)
 
     with st.expander("Where each ticker's history comes from"):
         shown = result.sources.copy()
@@ -9301,6 +9304,14 @@ def render_portfolio_robustness(spec, result, bench, bench_name, cash, targets):
     rows = {"As set": returns}
     for label, variant in portfolio.nearby_specs(spec):
         rows[label] = portfolio.simulate(result.prices, cash, variant, start=returns.index[0])[0]
+    # Trades that did not happen: 10% of rebalance days missed at random, 20 tries.
+    missed = [portfolio.simulate(result.prices, cash, spec, start=returns.index[0], skip_share=0.1, seed=seed)[0]
+              for seed in range(20)]
+    missed_stats = [portfolio.stats(r) for r in missed]
+    by_return = np.argsort([row["Return %/yr"] for row in missed_stats])
+    rows["10% of trades missed (typical)"] = missed[by_return[len(by_return) // 2]]
+    rows["10% of trades missed (worst)"] = missed[int(np.argmin([row["Max drawdown %"]
+                                                                                for row in missed_stats]))]
     middle = returns.index[len(returns) // 2]
     rows[f"First half (to {middle:%b %Y})"] = returns.loc[:middle]
     rows[f"Second half (from {middle:%b %Y})"] = returns.loc[middle:]
@@ -9309,9 +9320,104 @@ def render_portfolio_robustness(spec, result, bench, bench_name, cash, targets):
     st.dataframe(nearby.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
                  height=35 * (len(nearby) + 1) + 3,
                  column_config={"": st.column_config.TextColumn("", pinned=True)})
-    st.caption("If small changes to the rules or a slower or faster rebalance change the result a lot, the settings "
+    st.caption("Trades missed: 10% of rebalance days skipped at random, 20 tries; the typical and the worst-falling "
+               "try are shown. If small changes to the rules or a slower or faster rebalance change the result a lot, the settings "
                "were probably fitted to the past. The two halves should both look acceptable; a result that comes "
                "from one half only is weaker.")
+
+
+def portfolio_signature(spec, start):
+    return json.dumps([dataclasses.asdict(h) for h in spec.holdings] + [
+        {k: dataclasses.asdict(v) for k, v in spec.sleeves.items()}, spec.rebalance, spec.leverage, spec.cost,
+        spec.band, str(start)], default=str)
+
+
+def render_portfolio_tuning(spec, result, closes, cash, targets, start):
+    """Optimization with a forward check, walk-forward and the swap test: the slower checks, run on request."""
+
+    st.subheader("Tuning, walk-forward and other funds")
+    st.caption(
+        "Optimization: tries every mix of trend lines 0.5-2x as long, volatility targets 0.5-1.5x and a daily, "
+        "weekly or monthly rebalance (only the rules this portfolio uses). Walk-forward: each year it picks the best "
+        "of those using only the years before, then trades that year with it. Other funds: the same rules with one "
+        "holding swapped for a similar fund, over the years that fund has prices.")
+    columns = st.columns(2)
+    objective = columns[0].selectbox("Score", list(portfolio.OBJECTIVES), key="portfolio_tune_objective")
+    st.session_state.setdefault("portfolio_tune_share", 70)
+    tune_share = columns[1].slider("Tuning part of the history (%)", 50, 90, step=5, key="portfolio_tune_share")
+    swap_key = f"portfolio_swaps_{portfolio_version()}"
+    st.session_state.setdefault(swap_key, portfolio.swap_suggestions(spec))
+    swaps_text = st.text_input("Swaps to test (old>new, comma-separated)", key=swap_key,
+                               help="Similar funds filled in from a short built-in list; edit freely.")
+    key = json.dumps([portfolio_signature(spec, start), objective, tune_share, swaps_text])
+    if st.button("Run tuning, walk-forward and swaps", key="portfolio_tune_btn"):
+        returns = result.returns
+        with st.spinner("Running every setting..."):
+            grid = portfolio.grid_returns(result.prices, cash, spec, start=returns.index[0])
+            tune_end = returns.index[int(len(returns) * tune_share / 100)]
+            table = portfolio.tune_and_forward(grid, spec, tune_end, objective)
+            walked, picks = portfolio.walk_forward(grid, objective)
+        swaps = portfolio.parse_swaps(swaps_text)
+        swap_rows = {}
+        if swaps:
+            with st.spinner("Loading the other funds..."):
+                extra = load_asset_closes(tuple(sorted({new for _, new in swaps})))
+            prices = closes.join(extra[[c for c in extra.columns if c not in closes.columns]], how="outer") \
+                if not extra.empty else closes
+            day_cash = cash.reindex(prices.index).ffill().fillna(0)
+            for old, new in swaps:
+                if old not in spec.tickers() or new not in prices or prices[new].dropna().empty:
+                    continue
+                swapped = portfolio.swapped_spec(spec, old, new)
+                swapped_returns = run_portfolio(swapped, prices, day_cash, start=start).returns
+                if swapped_returns.empty:
+                    continue
+                same = run_portfolio(spec, prices, day_cash, start=swapped_returns.index[0]).returns
+                swap_rows[f"{old} > {new}"] = swapped_returns
+                swap_rows[f"As set, same years as {old} > {new}"] = same
+        st.session_state["portfolio_tuning_result"] = {
+            "key": key, "table": table, "tune_end": tune_end, "walked": walked, "picks": picks,
+            "as_set": returns, "swaps": swap_rows}
+    stored = st.session_state.get("portfolio_tuning_result")
+    if not stored or stored["key"] != key:
+        return
+
+    table = stored["table"]
+    if not table.empty:
+        st.markdown(f"**Optimization: tuned to {stored['tune_end']:%d %b %Y}, checked after it**")
+        top = pd.concat([table.head(5), table[table["As set"] & (table.index >= 5)]])
+        shown = top.drop(columns=["As set"]).assign(**{"": np.where(top["As set"], "As set", "")})
+        shown = shown[[""] + [c for c in shown.columns if c != ""]]
+        st.dataframe(shown.style.format({c: "{:.2f}" for c in ["Tuning score", "Forward score"]}
+                                        | {c: "{:+.1f}" for c in shown.columns if "%" in c}
+                                        | {c: "{:g}" for c in ["Trend lines x", "Vola target x", "Tuning rank",
+                                                                "Forward rank"]}),
+                     hide_index=True, width="stretch")
+        correlation = table["Tuning score"].rank().corr(table["Forward score"].rank())
+        best_forward_rank = int(table["Forward rank"].iloc[0])
+        st.caption(
+            f"{len(table)} settings. The best on the tuning part ranked {best_forward_rank} of {len(table)} after it; "
+            f"tuning rank vs forward rank correlation {correlation:+.2f} (near 0 or below: the tuning picked noise, "
+            "so the article's curve-fitting warning applies and a reasonable round setting is as good as the best).")
+    walked, picks = stored["walked"], stored["picks"]
+    if not walked.empty:
+        st.markdown("**Walk-forward: settings re-chosen each year from earlier years only**")
+        as_set = stored["as_set"].loc[walked.index[0]:]
+        st.dataframe(portfolio_stats_table({"Walk-forward": walked, "As set, same years": as_set}, targets)
+                     .style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
+                     column_config={"": st.column_config.TextColumn("", pinned=True)})
+        with st.expander("Settings picked each year"):
+            st.dataframe(picks.style.format({"Return %": "{:+.1f}", "Trend lines x": "{:g}", "Vola target x": "{:g}"}),
+                         hide_index=True, width="stretch")
+        st.caption("If re-choosing each year does no better than keeping the settings as set, tuning adds nothing "
+                   "you can use in real time.")
+    if stored["swaps"]:
+        st.markdown("**Other funds: one holding swapped for a similar fund**")
+        swap_table = portfolio_stats_table(stored["swaps"], targets)
+        st.dataframe(swap_table.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), height=35 * (len(swap_table) + 1) + 3,
+                     hide_index=True, width="stretch", column_config={"": st.column_config.TextColumn("", pinned=True)})
+        st.caption("Each swap is next to the portfolio as set over the same years. Rules that only work on the exact "
+                   "funds chosen are more likely fitted to them.")
 
 
 def render_portfolio_presets(cash, targets, start):
