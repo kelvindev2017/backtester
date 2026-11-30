@@ -9103,7 +9103,9 @@ def render_portfolio_table():
     holdings.loc[was_pyramid, "Sizing"] = "Fixed"
     holdings["Buy"] = holdings["Buy"].fillna(portfolio.BUY_TREND)
     st.markdown("**Holdings**")
-    edited = st.data_editor(
+    # In a form: typing in the table changes nothing until Update is pressed, so a half-typed row is not run.
+    form = st.form("portfolio_holdings_form", border=False)
+    edited = form.data_editor(
         holdings, hide_index=True, width="stretch", num_rows="dynamic",
         key=f"portfolio_holdings_{portfolio_version()}_table",
         column_config={
@@ -9151,6 +9153,8 @@ def render_portfolio_table():
                 "Stand-ins", help="Tickers whose returns fill the years before this one existed, first that has a "
                                   "price wins, e.g. 'IJS' for AVUV or 'VEU, EFA' for VXUS. Blank = none."),
         })
+    form.form_submit_button("Update", type="primary", key="portfolio_update_btn", width="stretch" if MOBILE else "content",
+                            help="Apply the table's changes and run the portfolio again.")
     edited = pd.DataFrame(edited, columns=portfolio.COLUMNS).reset_index(drop=True)
     # A row switched to Pyramid shows the default steps, ready to change.
     on_pyramid = edited["Buy"].eq(portfolio.PYRAMID)
