@@ -232,3 +232,16 @@ def test_spec_from_rows_buy_per_row():
     assert spec.holdings[0].sleeve == pf.INVERSE_GROUP and pf.COLUMNS[3:5] == ["Sizing", "Buy"]
     spec, _ = pf.spec_from_rows([{"Ticker": "SPY", "Weight %": 100, "Sizing": pf.PYRAMID, "Trend lines": "200"}])
     assert spec.holdings[0].pyramid == pf.PYRAMID_DEFAULTS and spec.holdings[0].sleeve != pf.INVERSE_GROUP
+
+
+def test_built_in_stand_ins_without_a_column():
+    from analysis import portfolio as pf
+
+    assert "Stand-ins" not in pf.COLUMNS
+    rows = pf.preset_rows("5-ETF mix")
+    assert all("Stand-ins" not in row for row in rows)
+    spec, _ = pf.spec_from_rows(rows)
+    stands = {h.ticker: h.stand_ins for h in spec.holdings}
+    assert stands["SPYM"] == ("SPY",) and stands["VXUS"] == ("VEU", "EFA") and stands["SOXX"] == ()
+    spec, _ = pf.spec_from_rows(pf.preset_rows("Low drawdown (study): QQQ trend + risk parity"))
+    assert {h.ticker: h.stand_ins for h in spec.holdings}["GLD"] == ("GC=F",)
