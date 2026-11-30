@@ -213,17 +213,22 @@ def test_pyramid_entry_builds_trend_holdings_in_steps():
     assert (flat.dropna() == 1.0).all()
 
 
-def test_spec_from_rows_pyramid_per_row():
+def test_spec_from_rows_buy_per_row():
     from analysis import portfolio as pf
 
-    rows = [{"Ticker": "QQQ", "Weight %": 50, "Sizing": pf.PYRAMID, "Trend lines": "200",
+    rows = [{"Ticker": "QQQ", "Weight %": 40, "Buy": pf.PYRAMID, "Trend lines": "200",
              "First buy %": 50, "Each add %": 25, "Add every +%": 3},
-            {"Ticker": "SMH", "Weight %": 20, "Sizing": pf.PYRAMID, "Trend lines": "100"},
-            {"Ticker": "SPY", "Weight %": 20, "Sizing": "Fixed", "Trend lines": "200", "First buy %": 50},
-            {"Ticker": "TLT", "Weight %": 10, "Sizing": pf.PYRAMID}]
+            {"Ticker": "SMH", "Weight %": 20, "Buy": pf.PYRAMID, "Trend lines": "100"},
+            {"Ticker": "SPY", "Weight %": 20, "Buy": pf.BUY_TREND, "Trend lines": "200", "First buy %": 50},
+            {"Ticker": "IEF", "Weight %": 10, "Sizing": "Inverse volatility", "Buy": pf.PYRAMID, "Trend lines": "50"},
+            {"Ticker": "TLT", "Weight %": 10, "Buy": pf.PYRAMID}]
     spec, notes = pf.spec_from_rows(rows)
-    assert [h.pyramid for h in spec.holdings] == [(50.0, 25.0, 3.0), pf.PYRAMID_DEFAULTS, (), ()]
+    assert [h.pyramid for h in spec.holdings] == [(50.0, 25.0, 3.0), pf.PYRAMID_DEFAULTS, (), pf.PYRAMID_DEFAULTS, ()]
+    # Pyramid buying works inside the inverse volatility group too.
+    assert spec.holdings[3].sleeve == pf.INVERSE_GROUP
     assert any("TLT pyramid" in note for note in notes)
-    # Old tables with a "Weighting" column still read.
+    # Old tables: "Weighting" column, and the pyramid as a sizing.
     spec, _ = pf.spec_from_rows([{"Ticker": "SPY", "Weight %": 100, "Weighting": "Inverse volatility"}])
-    assert spec.holdings[0].sleeve == pf.INVERSE_GROUP and pf.COLUMNS[3] == "Sizing"
+    assert spec.holdings[0].sleeve == pf.INVERSE_GROUP and pf.COLUMNS[3:5] == ["Sizing", "Buy"]
+    spec, _ = pf.spec_from_rows([{"Ticker": "SPY", "Weight %": 100, "Sizing": pf.PYRAMID, "Trend lines": "200"}])
+    assert spec.holdings[0].pyramid == pf.PYRAMID_DEFAULTS and spec.holdings[0].sleeve != pf.INVERSE_GROUP

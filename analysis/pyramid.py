@@ -15,10 +15,12 @@ SIZING_PYRAMID = "Pyramid (Livermore)"
 SIZING_OPTIONS = [SIZING_FULL, SIZING_PYRAMID]
 
 
-def pyramid_units(closes, raw_position, first_pct=25.0, add_pct=25.0, step_pct=5.0):
+def pyramid_units(closes, raw_position, first_pct=25.0, add_pct=25.0, step_pct=5.0, stop_pct=0.0):
     """Share of the planned position held after each bar's close, and the bars where a step was added.
 
     ``raw_position`` is the position engine's 0/1 in-trade flag (1 from the buy bar, 0 from the sell bar).
+    ``stop_pct`` (0 = off): a close that far below the entry close sells everything; no new buys until the next
+    entry (the in-trade flag going 0 then 1 again).
     Returns (units float array 0..1, adds bool array).
     """
 
@@ -29,12 +31,18 @@ def pyramid_units(closes, raw_position, first_pct=25.0, add_pct=25.0, step_pct=5
     step = max(float(step_pct), 0.0) / 100.0
     units = np.zeros(len(closes))
     adds = np.zeros(len(closes), dtype=bool)
-    held, entry, steps_done = 0.0, np.nan, 0
+    stop = max(float(stop_pct), 0.0) / 100.0
+    held, entry, steps_done, stopped = 0.0, np.nan, 0, False
     for row in range(len(closes)):
         if not raw[row]:
-            held, steps_done = 0.0, 0
+            held, steps_done, stopped = 0.0, 0, False
         elif row == 0 or not raw[row - 1]:
-            held, entry, steps_done = (first if first > 0 else 1.0), closes[row], 0
+            held, entry, steps_done, stopped = (first if first > 0 else 1.0), closes[row], 0, False
+        elif stopped:
+            held = 0.0
+        elif stop > 0 and closes[row] <= entry * (1.0 - stop):
+            # Livermore's stop: a close this far below the entry sells everything until the next entry.
+            held, stopped = 0.0, True
         elif held < 1.0 - 1e-12 and add > 0 and step > 0 and np.isfinite(entry):
             before = held
             # A big up day can pass more than one level; each level passed adds one step.

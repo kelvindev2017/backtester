@@ -70,3 +70,11 @@ def test_pyramid_equity_holds_cash_until_adds():
     # $5,000 at 100 (50 shares), $5,000 at 110 (45.45 shares): sold at 110 -> 50 x 10 = $500 gain.
     assert equity.iloc[-1] == pytest.approx(10_500, abs=1)
     assert orders == 3
+
+
+def test_stop_sells_all_until_next_entry():
+    closes = [100, 95, 91, 120, 130, 100, 140]
+    raw = [1, 1, 1, 1, 1, 0, 1]
+    units, _ = pyramid_units(closes, raw, 25, 25, 5, 8)
+    # 91 is 9% under the entry: out, and no buying back on the rise until the trend re-enters (last bar).
+    assert units.tolist() == [0.25, 0.25, 0.0, 0.0, 0.0, 0.0, 0.25]

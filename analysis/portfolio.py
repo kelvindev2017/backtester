@@ -7,9 +7,11 @@ before the ticker existed) and a rule per sleeve:
 - Sizing "Fixed": the sleeve's holdings keep the shares typed in.
 - Sizing "Inverse volatility": the sleeve's total share is split by 1 / each holding's recent volatility
   (63-day EWMA), so calmer assets get more (risk parity).
-- Sizing "Pyramid (Livermore)": the typed share, built in steps (analysis/pyramid.py) each time the holding's trend
-  lines turn it on: a first part, then more each time the close is another step above that day's close; never
-  added below it. Each row has its own First buy % / Each add % / Add every +%.
+- Buy "Above trend line": the whole share while the trend lines are on. Buy "Pyramid (Livermore)": the share built
+  in steps (analysis/pyramid.py) each time the trend lines turn it on: a first part, then more each time the close is
+  another step above that day's close; never added below it. Each row has its own First buy % / Each add % /
+  Add every +%.
+  The holding is sold when its trend lines turn off; Sizing (and a Vola target) trims it as volatility changes.
 
 In the app the table has no sleeves: each Fixed row is its own sleeve and all Inverse volatility rows form one
 (spec_from_rows).
@@ -40,8 +42,11 @@ INVERSE_VOL_SPAN = 63
 VOL_TARGET_SPAN = 20
 REBALANCE_CHOICES = {"Daily": "D", "Weekly (Friday)": "W", "Monthly": "M", "Quarterly": "Q", "Yearly": "Y"}
 PYRAMID = "Pyramid (Livermore)"
-SIZINGS = ["Fixed", "Inverse volatility", PYRAMID]
+SIZINGS = ["Fixed", "Inverse volatility"]
 WEIGHTINGS = SIZINGS
+BUY_TREND = "Above trend line"
+BUY_OPTIONS = [BUY_TREND, PYRAMID]
+
 
 
 @dataclass
@@ -52,7 +57,7 @@ class Holding:
     trend_lines: tuple = ()       # ((days, slice), ...), slices adding up to 1; () = always held
     stand_ins: tuple = ()
     note: str = ""
-    pyramid: tuple = ()           # (first %, each add %, add every +%): Livermore entry on its trend lines; () = off
+    pyramid: tuple = ()           # (first %, each add %, add every +%) on its trend lines; () = all in at once
 
 
 @dataclass
@@ -422,7 +427,7 @@ def next_rebalance_day(last_day, freq):
 # ------------------------------------------------------------------ presets
 PYRAMID_COLUMNS = ["First buy %", "Each add %", "Add every +%"]
 PYRAMID_DEFAULTS = (25.0, 25.0, 5.0)
-COLUMNS = ["Ticker", "Weight %", "Note", "Sizing", "Trend lines", *PYRAMID_COLUMNS, "Vola target %", "Max exposure %", "Stand-ins"]
+COLUMNS = ["Ticker", "Weight %", "Note", "Sizing", "Buy", "Trend lines", *PYRAMID_COLUMNS, "Vola target %", "Max exposure %", "Stand-ins"]
 INVERSE_GROUP = "Inverse volatility"
 
 
@@ -464,12 +469,14 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
         rule = SleeveRule(vol_target=float(target) / 100 if pd.notna(target) and target > 0 else 0.0,
                           max_exposure=float(cap) / 100 if pd.notna(cap) and cap > 0 else 1.0)
         sizing = row.get("Sizing", row.get("Weighting"))
+        # Tables from before the Buy column had the pyramid as a sizing.
+        buy = PYRAMID if sizing == PYRAMID else row.get("Buy")
+        sizing = "Fixed" if sizing == PYRAMID else sizing
         steps = ()
-        if sizing == PYRAMID:
-            if lines:
-                steps = pyramid_steps(row)
-            else:
-                notes.append(f"{ticker} pyramid (needs trend lines: each entry is a trend line turning on; held in full)")
+        if buy == PYRAMID and not lines:
+            notes.append(f"{ticker} pyramid (needs trend lines: each entry is a trend line turning on; held in full)")
+        elif buy == PYRAMID:
+            steps = pyramid_steps(row)
         if sizing == INVERSE_GROUP:
             sleeve = INVERSE_GROUP
             group = sleeves.setdefault(sleeve, SleeveRule(weighting=INVERSE_GROUP))
@@ -489,7 +496,8 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
 def preset_rows(name):
     """A preset's holdings as table rows, every column filled."""
 
-    blank = {"Sizing": "Fixed", **{column: None for column in PYRAMID_COLUMNS}, "Trend lines": "", "Vola target %": 0.0, "Max exposure %": 100.0, "Stand-ins": "",
+    blank = {"Sizing": "Fixed", "Buy": BUY_TREND,
+             **{column: None for column in PYRAMID_COLUMNS}, "Trend lines": "", "Vola target %": 0.0, "Max exposure %": 100.0, "Stand-ins": "",
              "Note": ""}
     return [{column: {**blank, **row}[column] for column in COLUMNS} for row in PRESETS[name]["holdings"]]
 
