@@ -93,6 +93,17 @@ class PortfolioSpec:
         return list(dict.fromkeys(s for s in symbols if s))
 
 
+# Older funds whose daily returns fill the years before a ticker existed (first one with a price wins). Applied
+# automatically by ticker; the "Where each ticker's history comes from" table shows what was used.
+STAND_INS = {
+    "SPYM": ("SPY",),           # SPDR Portfolio S&P 500 (was SPLG)
+    "SPMO": ("MTUM",),          # S&P 500 momentum
+    "AVUV": ("IJS",),           # US small-cap value
+    "VXUS": ("VEU", "EFA"),     # world ex-US
+    "GLD": ("GC=F",),           # gold futures before the ETF
+}
+
+
 def parse_stand_ins(text):
     """'IJS, VBR' -> ('IJS', 'VBR')."""
 
@@ -427,7 +438,7 @@ def next_rebalance_day(last_day, freq):
 # ------------------------------------------------------------------ presets
 PYRAMID_COLUMNS = ["First buy %", "Each add %", "Add every +%"]
 PYRAMID_DEFAULTS = (25.0, 25.0, 5.0)
-COLUMNS = ["Ticker", "Weight %", "Note", "Sizing", "Buy", "Trend lines", *PYRAMID_COLUMNS, "Vola target %", "Max exposure %", "Stand-ins"]
+COLUMNS = ["Ticker", "Weight %", "Note", "Sizing", "Buy", "Trend lines", *PYRAMID_COLUMNS, "Vola target %", "Max exposure %"]
 INVERSE_GROUP = "Inverse volatility"
 
 
@@ -486,7 +497,7 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
             sleeve = f"#{i}"
             sleeves[sleeve] = rule
         holdings.append(Holding(ticker=ticker, weight=float(weight) / 100, sleeve=sleeve, trend_lines=lines,
-                                stand_ins=parse_stand_ins(row.get("Stand-ins")), note=str(row.get("Note") or ""),
+                                stand_ins=parse_stand_ins(row.get("Stand-ins")) or STAND_INS.get(ticker, ()), note=str(row.get("Note") or ""),
                                 pyramid=steps))
     spec = PortfolioSpec(holdings=holdings, sleeves=sleeves, rebalance=rebalance, leverage=leverage, cost=cost,
                          band=band)
@@ -811,5 +822,5 @@ def swapped_spec(spec, old, new):
     out = deepcopy(spec)
     for h in out.holdings:
         if h.ticker == old:
-            h.ticker, h.stand_ins = new, ()
+            h.ticker, h.stand_ins = new, STAND_INS.get(new, ())
     return out

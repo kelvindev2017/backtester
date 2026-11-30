@@ -9149,9 +9149,6 @@ def render_portfolio_table():
             "Max exposure %": st.column_config.NumberColumn(
                 "Max exposure %", min_value=0.0, max_value=300.0, format="%.0f",
                 help="With a volatility target: the most of the Weight % it may hold (100 = no borrowing)."),
-            "Stand-ins": st.column_config.TextColumn(
-                "Stand-ins", help="Tickers whose returns fill the years before this one existed, first that has a "
-                                  "price wins, e.g. 'IJS' for AVUV or 'VEU, EFA' for VXUS. Blank = none."),
         })
     form.form_submit_button("Update", type="primary", key="portfolio_update_btn", width="stretch" if MOBILE else "content",
                             help="Apply the table's changes and run the portfolio again.")
@@ -9387,8 +9384,9 @@ def render_portfolio():
             shown[column] = pd.to_datetime(shown[column]).dt.strftime("%d %b %Y")
         st.dataframe(shown, hide_index=True, width="stretch")
         st.caption("A stand-in lends its daily returns for the years before the ticker existed; it is not the same "
-                   "fund, so those years are an estimate. SPYM was called SPLG until 2025; Yahoo keeps its history "
-                   "under SPYM.")
+                   "fund, so those years are an estimate. Built in: "
+                   + "; ".join(f"{k} <- {', '.join(v)}" for k, v in portfolio.STAND_INS.items())
+                   + ". SPYM was called SPLG until 2025; Yahoo keeps its history under SPYM.")
 
     with st.expander("All presets compared"):
         if st.toggle("Run every preset", key="portfolio_compare_btn"):

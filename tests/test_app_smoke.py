@@ -1208,10 +1208,9 @@ def test_portfolio_tab(offline):
     # A table of your own (what an edit in the holdings grid stores), with a stand-in and a trend filter.
     app.session_state["portfolio_version"] = 99
     app.session_state["portfolio_holdings"] = pd.DataFrame(
-        [{"Ticker": "SPYM", "Weight %": 60.0, "Note": "Base", "Sizing": "Pyramid (Livermore)", "Trend lines": "20, 200",
-          "Stand-ins": "SPY"},
+        [{"Ticker": "SPYM", "Weight %": 60.0, "Note": "Base", "Sizing": "Pyramid (Livermore)", "Trend lines": "20, 200"},
          {"Ticker": "VXUS", "Weight %": 40.0, "Note": "Non-US", "Sizing": "Inverse volatility", "Trend lines": "",
-          "Vola target %": 12.0, "Stand-ins": ""}])
+          "Vola target %": 12.0}])
     app = open_tab(app, "Portfolio")
     assert any(header.value == "Calendar years" for header in app.subheader)
     assert any(header.value == "Robustness checks" for header in app.subheader)
