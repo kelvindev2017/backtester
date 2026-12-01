@@ -1212,6 +1212,15 @@ def test_portfolio_tab(offline):
          {"Ticker": "VXUS", "Weight %": 40.0, "Note": "Non-US", "Sizing": "Inverse volatility", "Trend lines": "",
           "Vola target %": 12.0}])
     app = open_tab(app, "Portfolio")
+    assert not app.exception, app.exception
+    # The split trend columns: method, period, period type (EMA on weekly closes; BOCPD checked monthly).
+    app.session_state["portfolio_version"] = 100
+    app.session_state["portfolio_holdings"] = pd.DataFrame(
+        [{"Ticker": "SPYM", "Weight %": 60.0, "Note": "Base", "Trend line": "EMA", "Trend period": "20, 40",
+          "Period type": "Week"},
+         {"Ticker": "VXUS", "Weight %": 40.0, "Note": "Non-US", "Trend line": "BOCPD", "Trend period": "12",
+          "Period type": "Month"}])
+    app = open_tab(app, "Portfolio")
     assert any(header.value == "Calendar years" for header in app.subheader)
     assert any(header.value == "Robustness checks" for header in app.subheader)
     # A pyramid row (steps from the table's defaults); the result table has no all-at-once row.

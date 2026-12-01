@@ -136,7 +136,7 @@ def test_fixed_rows_are_separate_and_inverse_rows_share_a_target():
     assert a1.sleeve != a2.sleeve and spec.rule(a1.sleeve).vol_target == 0.10 and spec.rule(a2.sleeve).vol_target == 0
     group = spec.rule(pf.INVERSE_GROUP)
     assert group.vol_target == 0.08 and group.max_exposure == 1.5
-    assert any("D" in n for n in notes) and any("E trend lines" in n for n in notes)
+    assert any("D" in n for n in notes) and any("E trend period" in n for n in notes)
     assert [h.ticker for h in spec.holdings] == ["A", "A", "B", "C", "E"]
 
 
@@ -245,3 +245,60 @@ def test_built_in_stand_ins_without_a_column():
     assert stands["SPYM"] == ("SPY",) and stands["VXUS"] == ("VEU", "EFA") and stands["SOXX"] == ()
     spec, _ = pf.spec_from_rows(pf.preset_rows("Low drawdown (study): QQQ trend + risk parity"))
     assert {h.ticker: h.stand_ins for h in spec.holdings}["GLD"] == ("GC=F",)
+
+
+def test_trend_columns_method_period_and_type():
+    # Old tables ('Trend lines' = '200') read as a 200-day SMA; new ones name the method, period and period type.
+    assert pf.trend_columns({"Trend lines": "200"}) == ("SMA", "200", "Day")
+    assert pf.trend_columns({"Trend line": "ema", "Trend period": 10, "Period type": "month"}) == ("EMA", 10, "Month")
+    assert pf.trend_columns({"Trend period": "50"}) == ("SMA", "50", "Day")
+    assert pf.trend_columns({"Trend line": None, "Trend period": ""})[0] is None
+    spec, notes = pf.spec_from_rows([
+        {"Ticker": "A", "Weight %": 50, "Trend line": "EMA", "Trend period": "10", "Period type": "Month"},
+        {"Ticker": "B", "Weight %": 50, "Trend line": "SMA", "Trend period": ""}])
+    a, b = spec.holdings
+    assert (a.trend_method, a.trend_unit, a.trend_lines) == ("EMA", "Month", ((10, 1.0),))
+    assert b.trend_lines == () and any("B SMA (needs a Trend period" in n for n in notes)
+    assert pf.warmup_days(spec) == 10 * 21 + 21
+
+
+def test_monthly_sma_checks_only_at_month_end():
+    index = pd.bdate_range("2020-01-01", "2021-12-31")
+    price = pd.Series(np.linspace(100, 200, len(index)), index=index)
+    price[index >= "2021-06-10"] = 50.0                        # a crash in the middle of June
+    kept = pf.trend_share(price, ((3, 1.0),), "SMA", "Month")
+    assert kept["2021-06-15"] == 1.0                           # still on until June's close is checked
+    assert kept["2021-07-01"] == 0.0
+    daily = pf.trend_share(price, ((3, 1.0),), "SMA", "Day")
+    assert daily["2021-06-15"] == 0.0
+    ema = pf.trend_share(price, ((3, 1.0),), "EMA", "Week")
+    assert ema["2021-05-03"] == 1.0 and ema["2021-07-01"] == 0.0
+
+
+def test_bocpd_trend_turns_off_after_a_fall_and_on_after_a_rise():
+    rng = np.random.default_rng(0)
+    index = pd.bdate_range("2015-01-01", periods=1500)
+    drift = np.where(np.arange(1500) < 800, 0.001, -0.003)
+    drift[1200:] = 0.003
+    price = pd.Series(100 * np.cumprod(1 + drift + rng.normal(0, 0.01, 1500)), index=index)
+    kept = pf.trend_share(price, ((12, 1.0),), "BOCPD", "Month")
+    assert kept.iloc[700] == 1.0 and kept.iloc[1000] == 0.0 and kept.iloc[-1] == 1.0
+    assert set(kept.unique()) <= {0.0, 1.0}
+    holding = pf.Holding("X", 1.0, trend_lines=((12, 1.0),), trend_method="BOCPD", trend_unit="Month")
+    (periods, share, on, detail), = pf.trend_now(price, holding)
+    assert on and detail.endswith("% up") and pf.trend_label(holding) == "BOCPD 12-month"
+
+
+def test_bocpd_preset_builds():
+    spec = pf.preset_spec("5-ETF mix, BOCPD trend (48 months, checked monthly), inverse volatility")
+    assert all(h.trend_method == "BOCPD" and h.trend_unit == "Month" and h.trend_lines == ((48, 1.0),)
+               for h in spec.holdings)
+    assert pf.warmup_days(spec) >= pf.BOCPD_WARMUP
+
+
+def test_a_day_only_a_stand_in_traded_is_dropped():
+    index = pd.bdate_range("2024-01-01", periods=5)
+    closes = pd.DataFrame({"GLD": [1.0, 1.1, 1.2, 1.3, np.nan], "GC=F": [10.0, 11, 12, 13, 14]}, index=index)
+    spec = pf.PortfolioSpec([pf.Holding("GLD", 1.0, stand_ins=("GC=F",))])
+    prices, _ = pf.build_prices(closes, spec)
+    assert prices.index[-1] == index[3]
