@@ -18,7 +18,10 @@ import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
 from plotly.subplots import make_subplots
+from streamlit.errors import StreamlitAPIException
 
+from analysis import settings_store
+from analysis.cloud_settings import CloudSettings
 from analysis.opening_bar import (
     EXIT_FILLS as OPENING_BAR_FILLS,
     EXIT_MODES as OPENING_BAR_EXITS,
@@ -3597,7 +3600,7 @@ MOBILE_AGENT = re.compile(r"Mobi|Android|iPhone|iPad|iPod", re.IGNORECASE)
 # Session keys that are actions or display state rather than settings; they are not carried across tab switches.
 # A file uploader's value cannot be set; "_draft" keys are unsaved trade notes.
 TRANSIENT_KEY_SUFFIXES = ("_btn", "_table", "_chart", "_upload", "_draft")
-TRANSIENT_KEYS = {"main_tab", "password_correct"}
+TRANSIENT_KEYS = {"main_tab", "password_correct", "settings_store"}
 VIX_SYMBOL = "^VIX"
 MAIN_INDEX_SYMBOLS = list(dict.fromkeys(
     list(SCREENER_MARKETS["US"]["indexes"].values()) + list(INDUSTRY_INDEXES.values()) + [VIX_SYMBOL]))
@@ -9568,10 +9571,266 @@ def render_portfolio_presets(cash, targets, start):
 
 
 # ============================================================
+# Saved settings
+# ============================================================
+
+# The settings are kept in a private GitHub repository when the app's Secrets have [settings_github] (the same
+# settings on every device; analysis/cloud_settings.py), and always in the browser (localStorage) as well, so they
+# come back after the app reboots: see analysis/settings_store.py. The hidden component below stores this run's
+# settings in the browser and, on a session's first run, hands back what it stored last time.
+_settings_component = components.declare_component("settings_store", path=str(settings_store.FRONTEND_DIR))
+
+
+def settings_cloud():
+    """The GitHub settings store, or None when the app's Secrets do not set one up (kept for the session)."""
+
+    state = st.session_state
+    if "_settings_cloud" not in state:
+        try:
+            state["_settings_cloud"] = CloudSettings.from_secrets(st.secrets)
+        except Exception as error:
+            logging.getLogger(__name__).warning("Settings store in GitHub not usable: %s", error)
+            state["_settings_cloud"] = None
+    return state["_settings_cloud"]
+
+
+def utc_timestamp(value):
+    stamp = pd.to_datetime(value or None, errors="coerce", utc=True)
+    return None if pd.isna(stamp) else stamp
+
+
+def restore_saved_settings(text, source, saved_at=None):
+    """Put saved settings back into Session State (before any setting box is drawn)."""
+
+    state = st.session_state
+    saved = settings_store.unpack(text)
+    for key, value in saved.items():
+        state[key] = value
+    state["_settings_loaded"] = True
+    state["_settings_restored"] = len(saved)
+    state["_settings_source"] = source
+    state["_settings_sent"] = text or None
+    state["_settings_saved_at"] = utc_timestamp(saved_at)
+
+
+def save_settings_to_cloud(text):
+    """Store the settings in the cloud; failures are shown in the Saved settings box, not raised."""
+
+    store = settings_cloud()
+    if store is None:
+        return
+    try:
+        saved_at = store.save(text)
+        st.session_state["_settings_cloud_error"] = ""
+        days = st.session_state.get("_settings_cloud_days")
+        if days is not None and store.last_commit:  # today's entry is now this save
+            today = f"{saved_at:%Y-%m-%d}"
+            st.session_state["_settings_cloud_days"] = [(today, store.last_commit)] + [
+                (day, commit) for day, commit in days if day != today]
+    except Exception as error:
+        st.session_state["_settings_cloud_error"] = f"{type(error).__name__}: {error}"
+
+
+def sync_saved_settings():
+    """Hand this run's settings to the browser (and the cloud) to keep; keep what the browser hands back."""
+
+    state = st.session_state
+    save = None
+    if state.get("_settings_loaded"):
+        save = settings_store.pack(settings_store.settings_snapshot(state))
+        if save != state.get("_settings_sent"):
+            state["_settings_sent"] = save
+            state["_settings_saved_at"] = pd.Timestamp.now(tz="UTC")
+            save_settings_to_cloud(save)
+    with st.container(key="settings_store_box"):
+        st.html("<style>.st-key-settings_store_box {display: none}</style>")
+        stored = _settings_component(save=save, clear=state.get("_settings_clear"), key="settings_store",
+                                     default=None)
+    if isinstance(stored, dict) and "_settings_browser" not in state:
+        state["_settings_browser"] = stored
+        state["_settings_available"] = bool(stored.get("available", True))
+
+
+def skip_saved_settings():
+    st.session_state["_settings_loaded"] = True
+    st.session_state["_settings_restored"] = 0
+
+
+def clear_settings_state():
+    state = st.session_state
+    for key in [key for key in list(state.keys()) if settings_store.is_setting_key(key)]:
+        del state[key]
+    # The industry list also has its own older cookie; write the defaults there too.
+    state["industry_indexes"], state["industry_added"] = list(DEFAULT_INDUSTRIES), {}
+
+
+def reset_saved_settings():
+    """Every setting back to its default, here, in the browser and (on the next save) in the cloud."""
+
+    state = st.session_state
+    clear_settings_state()
+    state["_settings_clear"] = str(time.time())
+    state["_settings_sent"] = None
+    state["_settings_restored"] = 0
+
+
+def load_daily_settings():
+    """Replace the settings with the copy saved in the cloud on the chosen day."""
+
+    state = st.session_state
+    day = state.get("settings_day_pick")
+    store = settings_cloud()
+    commit = dict(state.get("_settings_cloud_days") or []).get(day)
+    if store is None or not commit:
+        return
+    try:
+        text, saved_at = store.load_daily(commit)
+    except Exception as error:
+        state["_settings_cloud_error"] = f"{type(error).__name__}: {error}"
+        return
+    if not text:
+        return
+    clear_settings_state()
+    restore_saved_settings(text, f"your GitHub copy of {day}", saved_at)
+    state["_settings_sent"] = None  # saved as the latest copy on the next run
+
+
+def wait_for_saved_settings():
+    """Put the saved settings back before anything is drawn: from the cloud when it is set up, else the browser.
+
+    The browser normally answers in a fraction of a second; until it does, the app holds.
+    """
+
+    state = st.session_state
+    if state.get("_settings_loaded"):
+        return
+    store = settings_cloud()
+    if store is not None and not state.get("_settings_cloud_tried"):
+        state["_settings_cloud_tried"] = True
+        try:
+            with st.spinner("Loading your saved settings..."):
+                text, saved_at = store.load()
+            if text:
+                restore_saved_settings(text, "your GitHub repository", saved_at)
+                return
+        except Exception as error:
+            state["_settings_cloud_error"] = f"{type(error).__name__}: {error}"
+    stored = state.get("_settings_browser")
+    if stored is not None:
+        restore_saved_settings(stored.get("text"), "this browser", stored.get("saved_at"))
+        return
+    st.info("Loading your saved settings...")
+    st.button("Start without saved settings", key="settings_skip_btn", on_click=skip_saved_settings,
+              help="Use the defaults this time. Your saved settings are kept until you change something.")
+    st.stop()
+
+
+def local_time(stamp):
+    try:
+        return stamp.tz_convert(st.context.timezone or "UTC").strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        return stamp.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def render_saved_settings_box():
+    """Says where the settings are kept and when they were last saved, with buttons to go back or reset."""
+
+    state = st.session_state
+    store = settings_cloud()
+    with settings_panel("Saved settings", expanded=False):
+        if store is not None:
+            st.caption(
+                f"Every setting you change is saved in your private GitHub repository {store.repo} (and in this "
+                "browser as a backup), so every phone and computer gets the same settings, also after the app "
+                "reboots. Not saved: "
+                "downloaded data, results, uploaded files (Trade Journal) and the password.")
+        else:
+            st.caption(
+                "Every setting you change is saved in this browser and comes back the next time you open the app, "
+                "also after the app reboots. Each phone or computer (and the home-screen app vs the browser) keeps "
+                "its own. Not saved: downloaded data, results, uploaded files (Trade Journal) and the password.")
+        if store is not None and state.get("_settings_cloud_error"):
+            st.warning(f"Your GitHub settings repository could not be reached, so the last changes are only in this "
+                       f"browser: "
+                       f"{state['_settings_cloud_error']}")
+        if not state.get("_settings_available", True):
+            st.warning("This browser does not let the app store anything (private window or blocked site data).")
+        lines = []
+        saved_at = state.get("_settings_saved_at")
+        if saved_at is not None:
+            lines.append(f"Last saved: {local_time(saved_at)} ({len(state.get('_settings_sent') or '') / 1024:.1f} KB).")
+        if state.get("_settings_restored"):
+            lines.append(f"{state['_settings_restored']} settings were put back from "
+                         f"{state.get('_settings_source', 'this browser')} when this session started.")
+        if lines:
+            st.caption(" ".join(lines))
+        if store is not None:
+            if "_settings_cloud_days" not in state:
+                try:
+                    state["_settings_cloud_days"] = store.daily_copies()
+                except Exception as error:
+                    state["_settings_cloud_days"] = []
+                    state["_settings_cloud_error"] = f"{type(error).__name__}: {error}"
+            days = [day for day, _ in state["_settings_cloud_days"]]
+            if days:
+                st.selectbox("Go back to the settings of", days, key="settings_day_pick",
+                             help="The last save of each day, from the repository's history (up to 60 days).")
+                st.button("Load that day's settings", key="settings_load_day_btn", on_click=load_daily_settings)
+        st.button("Reset all settings to defaults", key="settings_reset_btn", on_click=reset_saved_settings,
+                  help="Every tab's settings, tables and presets go back to the defaults.")
+
+
+def show_saved_setting_error(error):
+    """A saved value this version of the app no longer accepts (e.g. above a new maximum)."""
+
+    st.error(f"A saved setting does not fit this version of the app: {error}")
+    st.button("Reset all settings to defaults", key="settings_error_reset_btn", on_click=reset_saved_settings,
+              type="primary")
+
+
+# ============================================================
 # Main application
 # ============================================================
 
+def render_tab(label, main_index_prices):
+    """Draw one tab's settings and contents."""
+
+    if label == ECONOMY_TAB:
+        render_economic_analysis()
+    elif label == "Stock Screener":
+        render_stock_screener()
+    elif label == "Market Analysis":
+        render_market_analysis(main_index_prices)
+    elif label == "Industry Analysis":
+        render_industry_analysis(main_index_prices)
+    elif label == NEWS_TAB:
+        render_news()
+    elif label == FUNDAMENTALS_TAB:
+        render_stock_fundamentals()
+    elif label == MODEL_TAB:
+        render_valuation_model()
+    elif label == SUPPLY_CHAIN_TAB:
+        render_supply_chain(main_index_prices)
+    elif label == JOURNAL_TAB:
+        render_trade_journal()
+    elif label == PORTFOLIO_TAB:
+        render_portfolio()
+    else:
+        strategy = strategy_settings(label)
+        if strategy is None:
+            return
+        if label == "Backtest":
+            render_backtest(strategy)
+        elif label == SIGNAL_TAB:
+            render_signal_analysis(strategy.ticker, strategy.end_date, strategy.signal_settings, strategy.risk_settings)
+        else:
+            render_robustness(strategy)
+            render_validation(strategy.signal_settings, strategy.risk_settings, strategy.end_date)
+
+
+sync_saved_settings()
 if check_password():
+    wait_for_saved_settings()
     st.write("Welcome to the protected app!")
     keep_settings_across_tabs()
     MOBILE = detect_mobile()
@@ -9579,6 +9838,8 @@ if check_password():
     with st.spinner("Loading the main indexes..."):
         main_index_prices = load_main_indexes()
 
+    if MOBILE:
+        render_saved_settings_box()
     # on_change="rerun" makes the tabs lazy: only the open tab runs, and its settings fill the sidebar.
     tabs = st.tabs(TAB_NAMES, key="main_tab", on_change="rerun")
     active_tab = st.session_state.get("main_tab") or TAB_NAMES[0]
@@ -9588,38 +9849,14 @@ if check_password():
 
     if not MOBILE:
         st.sidebar.header(active_tab)
+        render_saved_settings_box()
     for tab, label in zip(tabs, TAB_NAMES):
         with tab:
             if not tab_is_open(tab, label):
                 continue
-            if label == ECONOMY_TAB:
-                render_economic_analysis()
-            elif label == "Stock Screener":
-                render_stock_screener()
-            elif label == "Market Analysis":
-                render_market_analysis(main_index_prices)
-            elif label == "Industry Analysis":
-                render_industry_analysis(main_index_prices)
-            elif label == NEWS_TAB:
-                render_news()
-            elif label == FUNDAMENTALS_TAB:
-                render_stock_fundamentals()
-            elif label == MODEL_TAB:
-                render_valuation_model()
-            elif label == SUPPLY_CHAIN_TAB:
-                render_supply_chain(main_index_prices)
-            elif label == JOURNAL_TAB:
-                render_trade_journal()
-            elif label == PORTFOLIO_TAB:
-                render_portfolio()
-            else:
-                strategy = strategy_settings(label)
-                if strategy is None:
-                    continue
-                if label == "Backtest":
-                    render_backtest(strategy)
-                elif label == SIGNAL_TAB:
-                    render_signal_analysis(strategy.ticker, strategy.end_date, strategy.signal_settings, strategy.risk_settings)
-                else:
-                    render_robustness(strategy)
-                    render_validation(strategy.signal_settings, strategy.risk_settings, strategy.end_date)
+            try:
+                render_tab(label, main_index_prices)
+            except StreamlitAPIException as error:
+                if not st.session_state.get("_settings_restored"):
+                    raise
+                show_saved_setting_error(error)

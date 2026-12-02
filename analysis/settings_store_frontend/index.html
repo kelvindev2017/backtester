@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"></head>
+<body style="margin:0">
+<script>
+// Keeps the app's settings in this browser's localStorage (see analysis/settings_store.py).
+// On its first render it hands back what is stored; on every render it stores the text it is given.
+(function () {
+  const KEY = "backtest_settings";
+  const TIME_KEY = "backtest_settings_saved_at";
+  let reported = false;
+  let lastClear = null;
+
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*");
+  }
+
+  function storage() {
+    try { return window.localStorage; } catch (e) { return null; }
+  }
+
+  window.addEventListener("message", function (event) {
+    const message = event.data || {};
+    if (message.type !== "streamlit:render") return;
+    const args = message.args || {};
+    const store = storage();
+    if (store && args.clear && args.clear !== lastClear) {
+      lastClear = args.clear;
+      store.removeItem(KEY);
+      store.removeItem(TIME_KEY);
+    }
+    if (!reported) {
+      reported = true;
+      let value = null, savedAt = null;
+      if (store) {
+        value = store.getItem(KEY);
+        savedAt = store.getItem(TIME_KEY);
+      }
+      send("streamlit:setComponentValue",
+           { value: { text: value || "", saved_at: savedAt || "", available: !!store }, dataType: "json" });
+    }
+    if (store && typeof args.save === "string" && args.save && args.save !== store.getItem(KEY)) {
+      try {
+        store.setItem(KEY, args.save);
+        store.setItem(TIME_KEY, new Date().toISOString());
+      } catch (e) {
+        // Storage full or blocked: the app keeps working, the settings just are not kept.
+      }
+    }
+    send("streamlit:setFrameHeight", { height: 0 });
+  });
+
+  send("streamlit:componentReady", { apiVersion: 1 });
+})();
+</script>
+</body>
+</html>
