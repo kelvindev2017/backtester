@@ -18,7 +18,9 @@ import streamlit as st
 import streamlit.components.v1 as components
 import yfinance as yf
 from plotly.subplots import make_subplots
+from streamlit.errors import StreamlitAPIException
 
+from analysis import settings_store
 from analysis.opening_bar import (
     EXIT_FILLS as OPENING_BAR_FILLS,
     EXIT_MODES as OPENING_BAR_EXITS,
@@ -3597,7 +3599,7 @@ MOBILE_AGENT = re.compile(r"Mobi|Android|iPhone|iPad|iPod", re.IGNORECASE)
 # Session keys that are actions or display state rather than settings; they are not carried across tab switches.
 # A file uploader's value cannot be set; "_draft" keys are unsaved trade notes.
 TRANSIENT_KEY_SUFFIXES = ("_btn", "_table", "_chart", "_upload", "_draft")
-TRANSIENT_KEYS = {"main_tab", "password_correct"}
+TRANSIENT_KEYS = {"main_tab", "password_correct", "settings_store"}
 VIX_SYMBOL = "^VIX"
 MAIN_INDEX_SYMBOLS = list(dict.fromkeys(
     list(SCREENER_MARKETS["US"]["indexes"].values()) + list(INDUSTRY_INDEXES.values()) + [VIX_SYMBOL]))
@@ -9568,10 +9570,162 @@ def render_portfolio_presets(cash, targets, start):
 
 
 # ============================================================
+# Saved settings
+# ============================================================
+
+# The settings are kept in the browser (localStorage), so they come back after the app reboots: see
+# analysis/settings_store.py. The hidden component below stores this run's settings and, on a session's
+# first run, hands back what it stored last time.
+_settings_component = components.declare_component("settings_store", path=str(settings_store.FRONTEND_DIR))
+
+
+def restore_saved_settings(stored):
+    """Put the settings the browser kept back into Session State (before any setting box is drawn)."""
+
+    state = st.session_state
+    saved = settings_store.unpack(stored.get("text"))
+    for key, value in saved.items():
+        state[key] = value
+    state["_settings_loaded"] = True
+    state["_settings_restored"] = len(saved)
+    state["_settings_available"] = bool(stored.get("available", True))
+    state["_settings_sent"] = stored.get("text") or None
+    saved_at = pd.to_datetime(stored.get("saved_at") or None, errors="coerce", utc=True)
+    state["_settings_saved_at"] = None if pd.isna(saved_at) else saved_at
+
+
+def sync_saved_settings():
+    """Give the browser this run's settings to keep; on a session's first run, restore what it kept."""
+
+    state = st.session_state
+    save = None
+    if state.get("_settings_loaded"):
+        save = settings_store.pack(settings_store.settings_snapshot(state))
+        if save != state.get("_settings_sent"):
+            state["_settings_sent"] = save
+            state["_settings_saved_at"] = pd.Timestamp.now(tz="UTC")
+    with st.container(key="settings_store_box"):
+        st.html("<style>.st-key-settings_store_box {display: none}</style>")
+        stored = _settings_component(save=save, clear=state.get("_settings_clear"), key="settings_store",
+                                     default=None)
+    if not state.get("_settings_loaded") and isinstance(stored, dict):
+        restore_saved_settings(stored)
+
+
+def skip_saved_settings():
+    st.session_state["_settings_loaded"] = True
+    st.session_state["_settings_restored"] = 0
+
+
+def reset_saved_settings():
+    """Every setting back to its default, here and in the browser."""
+
+    state = st.session_state
+    for key in [key for key in list(state.keys()) if settings_store.is_setting_key(key)]:
+        del state[key]
+    # The industry list also has its own older cookie; write the defaults there too.
+    state["industry_indexes"], state["industry_added"] = list(DEFAULT_INDUSTRIES), {}
+    state["_settings_clear"] = str(time.time())
+    state["_settings_sent"] = None
+    state["_settings_restored"] = 0
+
+
+def wait_for_saved_settings():
+    """Hold the app until the browser has handed back the saved settings (normally a fraction of a second)."""
+
+    if st.session_state.get("_settings_loaded"):
+        return
+    st.info("Loading your saved settings...")
+    st.button("Start without saved settings", key="settings_skip_btn", on_click=skip_saved_settings,
+              help="Use the defaults this time. Your saved settings stay in this browser until you change something.")
+    st.stop()
+
+
+def render_saved_settings_box():
+    """Says where the settings are kept and when they were last saved, with a button to reset them."""
+
+    state = st.session_state
+    box = settings_panel("Saved settings", expanded=False)
+    with box:
+        if not state.get("_settings_available", True):
+            st.warning("This browser does not let the app store anything (private window or blocked site data), so "
+                       "your settings go back to the defaults when the app is opened again.")
+        else:
+            saved_at = state.get("_settings_saved_at")
+            when = ""
+            if saved_at is not None:
+                try:
+                    when = saved_at.tz_convert(st.context.timezone or "UTC").strftime("%Y-%m-%d %H:%M")
+                except Exception:
+                    when = saved_at.strftime("%Y-%m-%d %H:%M UTC")
+            size = len(state.get("_settings_sent") or "") / 1024
+            st.caption(
+                "Every setting you change is saved in this browser and comes back the next time you open the app, "
+                "also after the app reboots. Each phone or computer (and the home-screen app vs the browser) keeps "
+                "its own. Not saved: downloaded data, results, uploaded files (Trade Journal) and the password.")
+            restored = state.get("_settings_restored", 0)
+            lines = []
+            if when:
+                lines.append(f"Last saved: {when} ({size:.1f} KB).")
+            if restored:
+                lines.append(f"{restored} settings were put back when this session started.")
+            if lines:
+                st.caption(" ".join(lines))
+        st.button("Reset all settings to defaults", key="settings_reset_btn", on_click=reset_saved_settings,
+                  help="Every tab's settings, tables and presets go back to the defaults, here and in this browser.")
+
+
+def show_saved_setting_error(error):
+    """A saved value this version of the app no longer accepts (e.g. above a new maximum)."""
+
+    st.error(f"A saved setting does not fit this version of the app: {error}")
+    st.button("Reset all settings to defaults", key="settings_error_reset_btn", on_click=reset_saved_settings,
+              type="primary")
+
+
+# ============================================================
 # Main application
 # ============================================================
 
+def render_tab(label, main_index_prices):
+    """Draw one tab's settings and contents."""
+
+    if label == ECONOMY_TAB:
+        render_economic_analysis()
+    elif label == "Stock Screener":
+        render_stock_screener()
+    elif label == "Market Analysis":
+        render_market_analysis(main_index_prices)
+    elif label == "Industry Analysis":
+        render_industry_analysis(main_index_prices)
+    elif label == NEWS_TAB:
+        render_news()
+    elif label == FUNDAMENTALS_TAB:
+        render_stock_fundamentals()
+    elif label == MODEL_TAB:
+        render_valuation_model()
+    elif label == SUPPLY_CHAIN_TAB:
+        render_supply_chain(main_index_prices)
+    elif label == JOURNAL_TAB:
+        render_trade_journal()
+    elif label == PORTFOLIO_TAB:
+        render_portfolio()
+    else:
+        strategy = strategy_settings(label)
+        if strategy is None:
+            return
+        if label == "Backtest":
+            render_backtest(strategy)
+        elif label == SIGNAL_TAB:
+            render_signal_analysis(strategy.ticker, strategy.end_date, strategy.signal_settings, strategy.risk_settings)
+        else:
+            render_robustness(strategy)
+            render_validation(strategy.signal_settings, strategy.risk_settings, strategy.end_date)
+
+
+sync_saved_settings()
 if check_password():
+    wait_for_saved_settings()
     st.write("Welcome to the protected app!")
     keep_settings_across_tabs()
     MOBILE = detect_mobile()
@@ -9579,6 +9733,8 @@ if check_password():
     with st.spinner("Loading the main indexes..."):
         main_index_prices = load_main_indexes()
 
+    if MOBILE:
+        render_saved_settings_box()
     # on_change="rerun" makes the tabs lazy: only the open tab runs, and its settings fill the sidebar.
     tabs = st.tabs(TAB_NAMES, key="main_tab", on_change="rerun")
     active_tab = st.session_state.get("main_tab") or TAB_NAMES[0]
@@ -9588,38 +9744,14 @@ if check_password():
 
     if not MOBILE:
         st.sidebar.header(active_tab)
+        render_saved_settings_box()
     for tab, label in zip(tabs, TAB_NAMES):
         with tab:
             if not tab_is_open(tab, label):
                 continue
-            if label == ECONOMY_TAB:
-                render_economic_analysis()
-            elif label == "Stock Screener":
-                render_stock_screener()
-            elif label == "Market Analysis":
-                render_market_analysis(main_index_prices)
-            elif label == "Industry Analysis":
-                render_industry_analysis(main_index_prices)
-            elif label == NEWS_TAB:
-                render_news()
-            elif label == FUNDAMENTALS_TAB:
-                render_stock_fundamentals()
-            elif label == MODEL_TAB:
-                render_valuation_model()
-            elif label == SUPPLY_CHAIN_TAB:
-                render_supply_chain(main_index_prices)
-            elif label == JOURNAL_TAB:
-                render_trade_journal()
-            elif label == PORTFOLIO_TAB:
-                render_portfolio()
-            else:
-                strategy = strategy_settings(label)
-                if strategy is None:
-                    continue
-                if label == "Backtest":
-                    render_backtest(strategy)
-                elif label == SIGNAL_TAB:
-                    render_signal_analysis(strategy.ticker, strategy.end_date, strategy.signal_settings, strategy.risk_settings)
-                else:
-                    render_robustness(strategy)
-                    render_validation(strategy.signal_settings, strategy.risk_settings, strategy.end_date)
+            try:
+                render_tab(label, main_index_prices)
+            except StreamlitAPIException as error:
+                if not st.session_state.get("_settings_restored"):
+                    raise
+                show_saved_setting_error(error)

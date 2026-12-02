@@ -90,6 +90,8 @@ def offline(monkeypatch):
 def start_app(timeout=180):
     app = AppTest.from_file(APP_PATH, default_timeout=timeout)
     app.secrets["password"] = "pw"
+    # The browser hands back the saved settings; AppTest has no browser, so start as if nothing was saved.
+    app.session_state["_settings_loaded"] = True
     app.run()
     app.text_input[0].input("pw").run()
     return app
@@ -955,7 +957,7 @@ def test_news_tab_groups_stories_by_industry(offline):
     app = open_tab(start_app(), "News")
     rendered = " ".join(element.value for element in app.markdown)
     assert "NVDA story 0" in rendered and "&#36;5" in rendered and "<b>" not in rendered
-    labels = [expander.label for expander in app.expander if expander.label != "News"]
+    labels = [expander.label for expander in app.expander if expander.label not in ("News", "Saved settings")]
     # Offline the S&P 500 list is unavailable, so sector leaders fall back to their sector as industry.
     # Chips and AI are a sector of their own: 8 leaders x 3 stories.
     assert any(label.startswith("Semiconductors & AI · 24 stories") for label in labels)
@@ -972,7 +974,7 @@ def test_news_tab_groups_stories_by_industry(offline):
     app.radio(key="news_group_by").set_value("Sector")
     app.text_input(key="news_search").input("JPM")
     open_tab(app, "News")
-    labels = [expander.label for expander in app.expander if expander.label != "News"]
+    labels = [expander.label for expander in app.expander if expander.label not in ("News", "Saved settings")]
     assert labels and all(label.startswith("Financials") for label in labels)
 
     app.selectbox(key="news_universe").select("Semicon supply chain")

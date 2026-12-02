@@ -280,6 +280,14 @@ checklist and risk calculator, and require any rule you add or tune to show a po
 (|t| >= 2) on tickers and years you did not tune it on. Limits of this study: large US stocks only, daily bars
 (the intraday trigger cannot be replayed beyond ~60 days of Yahoo data), no commissions or slippage.
 
+## Saved settings
+
+Every setting (all tabs, including each Valuation Model ticker's boxes, the Portfolio holdings and the screener
+conditions) is saved in the browser's localStorage as you change it and put back when a new session starts, so
+it survives an app reboot. Each browser keeps its own copy. **Saved settings > Reset all settings to defaults**
+starts over. Downloaded data, results, uploaded files and the password are not saved
+(`analysis/settings_store.py`).
+
 ## Secrets
 
 Configure in Streamlit Cloud (App settings -> Secrets), or locally in `.streamlit/secrets.toml` (not committed):
