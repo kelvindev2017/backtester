@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "backtester",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  // One container, built from the Dockerfile at the repository root.
+  // standard-2 = 1 vCPU, 6 GiB memory; "standard-1" (1/2 vCPU, 4 GiB) is cheaper but slower for the optimizer.
+  "containers": [
+    {
+      "class_name": "App",
+      "image": "../Dockerfile",
+      "image_build_context": "..",
+      "instance_type": "standard-2",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "APP", "class_name": "App" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["App"] }],
+  "vars": {
+    // Stop the container after this long without traffic (it restarts on the next visit). Longer = faster
+    // return visits but more billed hours.
+    "SLEEP_AFTER": "15m"
+  }
+}

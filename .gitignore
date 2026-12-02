@@ -2,3 +2,6 @@ __pycache__/
 .pytest_cache/
 .streamlit/secrets.toml
 secrets.toml
+cloudflare/node_modules/
+cloudflare/.wrangler/
+.dev.vars

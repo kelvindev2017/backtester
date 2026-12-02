@@ -1,0 +1,10 @@
+.git
+.github
+.devcontainer
+.streamlit/secrets.toml
+secrets.toml
+cloudflare/node_modules
+cloudflare/.wrangler
+tests
+**/__pycache__
+.pytest_cache
