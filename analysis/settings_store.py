@@ -23,7 +23,7 @@ FRONTEND_DIR = Path(__file__).resolve().parent / "settings_store_frontend"
 # Not settings: actions, display state, downloaded data, results, uploaded files and the password.
 SKIP_KEYS = {
     "password_correct", "settings_store", "industry_saved", "market_data", "market_filter_ok", "model_last_price",
-    "model_log",
+    "model_log", "settings_day_pick",
     "model_graph_round", "supply_graph_round", "model_policy_rate_now", "model_register_file", "journal_notes_file",
     "journal_prepared", "journal_data", "journal_dates", "journal_symbols", "screener_page", "screener_picked",
     "screener_scroll_to_chart", "screener_data", "screener_results_cache",

@@ -283,10 +283,31 @@ checklist and risk calculator, and require any rule you add or tune to show a po
 ## Saved settings
 
 Every setting (all tabs, including each Valuation Model ticker's boxes, the Portfolio holdings and the screener
-conditions) is saved in the browser's localStorage as you change it and put back when a new session starts, so
-it survives an app reboot. Each browser keeps its own copy. **Saved settings > Reset all settings to defaults**
-starts over. Downloaded data, results, uploaded files and the password are not saved
-(`analysis/settings_store.py`).
+conditions) is saved as you change it and put back when a new session starts, so it survives an app reboot.
+Downloaded data, results, uploaded files and the password are not saved (`analysis/settings_store.py`).
+
+- **In a private GitHub repository** (same settings on every device), when the app's Secrets have
+  `[settings_github]`. Each change is a commit, so **Saved settings > Go back to the settings of** can load the
+  last save of any of the past 60 days (`analysis/cloud_settings.py`).
+- **In the browser** (localStorage) always, as a backup and when no repository is set up.
+
+**Saved settings > Reset all settings to defaults** starts over.
+
+Setup for the GitHub copy (once):
+
+1. Create a **private** repository, e.g. `backtester-settings`, with a README so it has a `main` branch. (This
+   app's own repository is public: do not keep settings such as the account size there.)
+2. GitHub > Settings > Developer settings > Fine-grained tokens > Generate new token: Repository access = only
+   that repository; Permissions > Contents = Read and write. Pick an expiry and renew it before then.
+3. Streamlit Community Cloud > the app > Manage app > Settings > Secrets, add:
+
+   ```toml
+   [settings_github]
+   token = "github_pat_..."
+   repo = "kelvindev2017/backtester-settings"
+   ```
+
+   Optional: `branch` (default `main`) and `path` (default `settings/latest.txt`).
 
 ## Secrets
 
