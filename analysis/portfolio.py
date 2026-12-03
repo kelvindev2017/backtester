@@ -15,10 +15,14 @@ before the ticker existed) and a rule per sleeve:
 
 In the app the table has no sleeves: each Fixed row is its own sleeve and all Inverse volatility rows form one
 (spec_from_rows).
-- Trend lines (per holding): moving averages of N trading days, each owning a slice of the holding. A slice is held
-  while the close is above its line and sits in cash below it. "200" is all on or all off around the 200-day line;
-  "20, 50, 100, 200" holds 25% per line the price is above, so the position steps down as the shorter trends
-  turn first; "50:40, 200:60" gives the lines unequal slices. Blank = always held.
+- Trend line (per holding): a method (SMA, EMA or BOCPD), a Trend period and a Period type (Day, Week, Month,
+  Quarter, Year). SMA / EMA: the average of the last N closes of that period type (10 Month = the average of the
+  last 10 month-end closes), checked at the end of each period; the holding is on while the close is above it.
+  BOCPD (analysis/bocpd.py): changepoint detection on daily returns, on while the chance that returns since the
+  last change average above zero is over 50%; the period is the expected time between changes (48 Month = about
+  1000 trading days) and it is checked at the end of each period. Several periods split the holding into slices,
+  each owned by one line: "20, 50, 100, 200" holds 25% per line that is on, so the position steps down as the
+  shorter trends turn first; "50:40, 200:60" gives the lines unequal slices. Blank = always held.
 - Volatility target (per sleeve, % a year, 0 = off): the sleeve is scaled so its recent volatility (20-day EWMA of
   the sleeve as held) is the target, at most "Max exposure" of its share. The rest sits in cash.
 
@@ -46,6 +50,11 @@ SIZINGS = ["Fixed", "Inverse volatility"]
 WEIGHTINGS = SIZINGS
 BUY_TREND = "Above trend line"
 BUY_OPTIONS = [BUY_TREND, PYRAMID]
+TREND_METHODS = ["SMA", "EMA", "BOCPD"]
+PERIOD_TYPES = ["Day", "Week", "Month", "Quarter", "Year"]
+DAYS_PER_PERIOD = {"Day": 1, "Week": 5, "Month": 21, "Quarter": 63, "Year": 252}
+_PERIOD_CODES = {"Week": "W", "Month": "M", "Quarter": "Q", "Year": "Y"}
+BOCPD_WARMUP = 252
 
 
 
@@ -58,6 +67,8 @@ class Holding:
     stand_ins: tuple = ()
     note: str = ""
     pyramid: tuple = ()           # (first %, each add %, add every +%) on its trend lines; () = all in at once
+    trend_method: str = "SMA"     # SMA, EMA or BOCPD
+    trend_unit: str = "Day"       # period type of the trend periods: Day, Week, Month, Quarter, Year
 
 
 @dataclass
@@ -153,16 +164,84 @@ def trend_lines_text(lines):
     return ", ".join(f"{days}" if equal else f"{days}:{share * 100:g}" for days, share in lines)
 
 
-def trend_share(price, lines):
-    """Share of the holding to keep at each close: the sum of the slices whose line the close is above."""
+def trend_share(price, lines, method="SMA", unit="Day"):
+    """Share of the holding to keep at each close: the sum of the slices whose line is on.
+
+    ``unit`` Day: checked every close. Week / Month / Quarter / Year: the line is worked out on the closes at the end
+    of each period and checked only then (the period not over yet keeps the last finished period's answer).
+    """
 
     if not lines:
         return pd.Series(1.0, index=price.index)
+    method = method if method in TREND_METHODS else "SMA"
+    unit = unit if unit in DAYS_PER_PERIOD else "Day"
     kept = pd.Series(0.0, index=price.index)
-    for days, share in lines:
-        above = price > price.rolling(days, min_periods=days).mean()
-        kept += share * above.astype(float)
+    clean = price.dropna()
+    if clean.empty:
+        return kept
+    ends = np.ones(len(clean), bool) if unit == "Day" else rebalance_flags(clean.index, _PERIOD_CODES[unit])
+    bars = clean[ends]
+    for periods, share in lines:
+        if method == "BOCPD":
+            from analysis import bocpd
+            chance = bocpd.p_up(clean.pct_change(fill_method=None).iloc[1:], periods * DAYS_PER_PERIOD[unit],
+                                check=ends[1:])
+            on = (chance > 0.5).astype(float).where(chance.notna())[ends[1:]]
+        else:
+            line = (bars.rolling(periods, min_periods=periods).mean() if method == "SMA"
+                    else bars.ewm(span=periods, min_periods=periods, adjust=False).mean())
+            on = (bars > line).astype(float)
+        on = on.reindex(clean.index).ffill().fillna(0.0)
+        kept += share * on.reindex(price.index).fillna(0.0)
     return kept
+
+
+def trend_now(price, holding):
+    """Each trend line's state at the last close: [(periods, slice, on, detail)], detail like '+3.2%' (close vs an
+    SMA/EMA as of its last check) or '62% up' (BOCPD chance)."""
+
+    clean = price.dropna()
+    unit = holding.trend_unit if holding.trend_unit in DAYS_PER_PERIOD else "Day"
+    out = []
+    if clean.empty:
+        return out
+    ends = np.ones(len(clean), bool) if unit == "Day" else rebalance_flags(clean.index, _PERIOD_CODES[unit])
+    bars = clean[ends]
+    for periods, share in holding.trend_lines:
+        on = bool(trend_share(clean, ((periods, 1.0),), holding.trend_method, unit).iloc[-1] > 0)
+        if holding.trend_method == "BOCPD":
+            from analysis import bocpd
+            chance = bocpd.p_up(clean.pct_change(fill_method=None).iloc[1:], periods * DAYS_PER_PERIOD[unit],
+                                check=ends[1:]).dropna()
+            detail = f"{chance.iloc[-1] * 100:.0f}% up" if len(chance) else ""
+        else:
+            line = (bars.rolling(periods, min_periods=periods).mean() if holding.trend_method != "EMA"
+                    else bars.ewm(span=periods, min_periods=periods, adjust=False).mean())
+            value = line.iloc[-1] if len(line) else np.nan
+            detail = f"{(clean.iloc[-1] / value - 1) * 100:+.1f}%" if pd.notna(value) and value > 0 else ""
+        out.append((periods, share, on, detail))
+    return out
+
+
+def trend_label(holding, periods=None):
+    """'200-day SMA', '10-month EMA', 'BOCPD 48-month'."""
+
+    unit = (holding.trend_unit or "Day").lower()
+    periods = periods if periods is not None else ", ".join(str(d) for d, _ in holding.trend_lines)
+    if holding.trend_method == "BOCPD":
+        return f"BOCPD {periods}-{unit}"
+    return f"{periods}-{unit} {holding.trend_method}"
+
+
+def trend_warmup(holding):
+    """Trading days of history a holding's trend lines need before their first answer."""
+
+    if not holding.trend_lines:
+        return 0
+    if holding.trend_method == "BOCPD":
+        return BOCPD_WARMUP
+    unit = DAYS_PER_PERIOD.get(holding.trend_unit, 1)
+    return max(days for days, _ in holding.trend_lines) * unit + (unit if unit > 1 else 0)
 
 
 def pyramid_share(price, kept, steps):
@@ -237,7 +316,15 @@ def build_prices(closes, spec):
         used = [s for s in holding.stand_ins if (source == s).any()]
         rows.append({"Ticker": holding.ticker, "Own prices from": own_start, "With stand-ins from": start,
                      "Stand-ins used": ", ".join(used)})
-    return pd.DataFrame(prices, index=closes.index), pd.DataFrame(rows)
+    table = pd.DataFrame(prices, index=closes.index)
+    # A day only a stand-in traded (gold futures on a day the ETFs have no close yet) is not a day of the
+    # portfolio: left in, every holding would read as "no price" and the last targets would all be cash.
+    own = [h.ticker for h in spec.holdings if h.ticker in closes]
+    if own:
+        last = closes[own].dropna(how="all").index.max()
+        if pd.notna(last):
+            table = table.loc[:last]
+    return table, pd.DataFrame(rows)
 
 
 # ------------------------------------------------------------------ rules
@@ -246,7 +333,7 @@ def ewma_vol(returns, span):
 
 
 def warmup_days(spec):
-    days = [max((d for d, _ in h.trend_lines), default=0) for h in spec.holdings]
+    days = [trend_warmup(h) for h in spec.holdings]
     for sleeve in {spec.sleeve_of(h) for h in spec.holdings}:
         rule = spec.rule(sleeve)
         if rule.weighting == "Inverse volatility":
@@ -283,7 +370,7 @@ def target_weights(prices, spec):
         # Trend lines: each slice is kept only while the close is above its line; the rest goes to cash.
         for i, h in enumerate(members):
             if h.trend_lines:
-                kept = trend_share(prices[h.ticker], h.trend_lines)
+                kept = trend_share(prices[h.ticker], h.trend_lines, h.trend_method, h.trend_unit)
                 base[i] = base[i] * kept * pyramid_share(prices[h.ticker], kept, h.pyramid)
         base = base.fillna(0.0)
         if rule.vol_target > 0:
@@ -438,7 +525,28 @@ def next_rebalance_day(last_day, freq):
 # ------------------------------------------------------------------ presets
 PYRAMID_COLUMNS = ["First buy %", "Each add %", "Add every +%"]
 PYRAMID_DEFAULTS = (25.0, 25.0, 5.0)
-COLUMNS = ["Ticker", "Weight %", "Note", "Sizing", "Buy", "Trend lines", *PYRAMID_COLUMNS, "Vola target %", "Max exposure %"]
+TREND_COLUMNS = ["Trend line", "Trend period", "Period type"]
+COLUMNS = ["Ticker", "Weight %", "Note", "Sizing", "Buy", *TREND_COLUMNS, *PYRAMID_COLUMNS, "Vola target %",
+           "Max exposure %"]
+
+
+def _blank(value):
+    return value is None or (isinstance(value, float) and np.isnan(value)) or str(value).strip() in ("", "None", "nan")
+
+
+def trend_columns(row):
+    """(method, period text, period type) of a row; tables from before the split ('Trend lines' = '200') read as SMA
+    in days."""
+
+    method, period, unit = row.get("Trend line"), row.get("Trend period"), row.get("Period type")
+    if _blank(period) and not _blank(row.get("Trend lines")):
+        period, unit = row.get("Trend lines"), "Day"
+        method = "SMA" if _blank(method) else method
+    method = None if _blank(method) else str(method).strip().upper()
+    if not _blank(period) and method is None:
+        method = "SMA"
+    unit = str(unit).strip().title() if not _blank(unit) else "Day"
+    return method, ("" if _blank(period) else period), unit
 INVERSE_GROUP = "Inverse volatility"
 
 
@@ -470,11 +578,20 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
         if pd.isna(weight) or weight <= 0:
             notes.append(f"{ticker} (no weight)")
             continue
+        method, period, unit = trend_columns(row)
         try:
-            lines = parse_trend_lines(row.get("Trend lines"))
+            lines = parse_trend_lines(period) if method else ()
         except ValueError as error:
-            notes.append(f"{ticker} trend lines ({error}; held without them)")
+            notes.append(f"{ticker} trend period ({error}; held without a trend line)")
             lines = ()
+        if method and method not in TREND_METHODS:
+            notes.append(f"{ticker} trend line '{method}' (use SMA, EMA or BOCPD; held without it)")
+            lines = ()
+        elif method and not lines and _blank(period):
+            notes.append(f"{ticker} {method} (needs a Trend period; held without a trend line)")
+        if unit not in DAYS_PER_PERIOD:
+            notes.append(f"{ticker} period type '{unit}' (use Day, Week, Month, Quarter or Year; Day used)")
+            unit = "Day"
         target = pd.to_numeric(row.get("Vola target %"), errors="coerce")
         cap = pd.to_numeric(row.get("Max exposure %"), errors="coerce")
         rule = SleeveRule(vol_target=float(target) / 100 if pd.notna(target) and target > 0 else 0.0,
@@ -485,7 +602,7 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
         sizing = "Fixed" if sizing == PYRAMID else sizing
         steps = ()
         if buy == PYRAMID and not lines:
-            notes.append(f"{ticker} pyramid (needs trend lines: each entry is a trend line turning on; held in full)")
+            notes.append(f"{ticker} pyramid (needs a trend line: each entry is the trend line turning on; held in full)")
         elif buy == PYRAMID:
             steps = pyramid_steps(row)
         if sizing == INVERSE_GROUP:
@@ -498,7 +615,7 @@ def spec_from_rows(rows, rebalance="W", leverage=1.0, cost=0.001, band=0.0):
             sleeves[sleeve] = rule
         holdings.append(Holding(ticker=ticker, weight=float(weight) / 100, sleeve=sleeve, trend_lines=lines,
                                 stand_ins=parse_stand_ins(row.get("Stand-ins")) or STAND_INS.get(ticker, ()), note=str(row.get("Note") or ""),
-                                pyramid=steps))
+                                pyramid=steps, trend_method=method or "SMA", trend_unit=unit))
     spec = PortfolioSpec(holdings=holdings, sleeves=sleeves, rebalance=rebalance, leverage=leverage, cost=cost,
                          band=band)
     return spec, notes
@@ -508,7 +625,8 @@ def preset_rows(name):
     """A preset's holdings as table rows, every column filled."""
 
     blank = {"Sizing": "Fixed", "Buy": BUY_TREND,
-             **{column: None for column in PYRAMID_COLUMNS}, "Trend lines": "", "Vola target %": 0.0, "Max exposure %": 100.0, "Stand-ins": "",
+             **{column: None for column in PYRAMID_COLUMNS}, "Trend line": None, "Trend period": "",
+             "Period type": "Day", "Vola target %": 0.0, "Max exposure %": 100.0, "Stand-ins": "",
              "Note": ""}
     return [{column: {**blank, **row}[column] for column in COLUMNS} for row in PRESETS[name]["holdings"]]
 
@@ -521,14 +639,18 @@ def preset_spec(name, rebalance=None, leverage=None):
     return spec
 
 
+def _sma(period, unit="Day", method="SMA"):
+    return {"Trend line": method, "Trend period": period, "Period type": unit}
+
+
 _TWO_SLEEVE = {
     "holdings": [
-        {"Ticker": "QQQ", "Weight %": 50.0, "Trend lines": "200", "Vola target %": 10.0, "Note": "Nasdaq-100"},
-        {"Sizing": INVERSE_GROUP, "Ticker": "SPY", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
+        {"Ticker": "QQQ", "Weight %": 50.0, **_sma("200"), "Vola target %": 10.0, "Note": "Nasdaq-100"},
+        {"Sizing": INVERSE_GROUP, "Ticker": "SPY", "Weight %": 50 / 3, **_sma("100"), "Stand-ins": "",
          "Note": "S&P 500"},
-        {"Sizing": INVERSE_GROUP, "Ticker": "TLT", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "",
+        {"Sizing": INVERSE_GROUP, "Ticker": "TLT", "Weight %": 50 / 3, **_sma("100"), "Stand-ins": "",
          "Note": "Long Treasuries"},
-        {"Sizing": INVERSE_GROUP, "Ticker": "GLD", "Weight %": 50 / 3, "Trend lines": "100", "Stand-ins": "GC=F",
+        {"Sizing": INVERSE_GROUP, "Ticker": "GLD", "Weight %": 50 / 3, **_sma("100"), "Stand-ins": "GC=F",
          "Note": "Gold (gold futures before 2004)"},
     ],
     "rebalance": "Weekly (Friday)",
@@ -536,11 +658,11 @@ _TWO_SLEEVE = {
 }
 
 _FIVE_ETF = [
-    {"Ticker": "SPYM", "Weight %": 45.0, "Trend lines": "", "Stand-ins": "SPY", "Note": "Base"},
-    {"Ticker": "SPMO", "Weight %": 15.0, "Trend lines": "", "Stand-ins": "MTUM", "Note": "Momentum"},
-    {"Ticker": "AVUV", "Weight %": 20.0, "Trend lines": "", "Stand-ins": "IJS", "Note": "Non-semi/AI"},
-    {"Ticker": "SOXX", "Weight %": 10.0, "Trend lines": "", "Stand-ins": "", "Note": "Semi and AI"},
-    {"Ticker": "VXUS", "Weight %": 10.0, "Trend lines": "", "Stand-ins": "VEU, EFA", "Note": "Non-US"},
+    {"Ticker": "SPYM", "Weight %": 45.0, "Stand-ins": "SPY", "Note": "Base"},
+    {"Ticker": "SPMO", "Weight %": 15.0, "Stand-ins": "MTUM", "Note": "Momentum"},
+    {"Ticker": "AVUV", "Weight %": 20.0, "Stand-ins": "IJS", "Note": "Non-semi/AI"},
+    {"Ticker": "SOXX", "Weight %": 10.0, "Stand-ins": "", "Note": "Semi and AI"},
+    {"Ticker": "VXUS", "Weight %": 10.0, "Stand-ins": "VEU, EFA", "Note": "Non-US"},
 ]
 
 PRESETS = {
@@ -548,14 +670,19 @@ PRESETS = {
     "Low drawdown (study) at 1.5x": {**_TWO_SLEEVE, "leverage": 1.5},
     "5-ETF mix": {"holdings": _FIVE_ETF, "rebalance": "Quarterly"},
     "5-ETF mix, each with 200-day trend": {
-        "holdings": [{**row, "Trend lines": "200"} for row in _FIVE_ETF], "rebalance": "Weekly (Friday)",
+        "holdings": [{**row, **_sma("200")} for row in _FIVE_ETF], "rebalance": "Weekly (Friday)",
         "band": 0.02},
     "5-ETF mix, stepped trend (25% per line)": {
-        "holdings": [{**row, "Trend lines": "20, 50, 100, 200"} for row in _FIVE_ETF],
+        "holdings": [{**row, **_sma("20, 50, 100, 200")} for row in _FIVE_ETF],
+        "rebalance": "Weekly (Friday)", "band": 0.02},
+    # BOCPD study 2026-12-01: 2014-26 12.3%/yr, -18.1% vs 9.4%, -18.0% with the 200-day line (gain from 2020, 2022,
+    # 2025 only).
+    "5-ETF mix, BOCPD trend (48 months, checked monthly), inverse volatility": {
+        "holdings": [{**row, **_sma("48", "Month", "BOCPD"), "Sizing": INVERSE_GROUP} for row in _FIVE_ETF],
         "rebalance": "Weekly (Friday)", "band": 0.02},
     "60/40 SPY / IEF": {
-        "holdings": [{"Ticker": "SPY", "Weight %": 60.0, "Trend lines": "", "Stand-ins": "", "Note": "S&P 500"},
-                     {"Ticker": "IEF", "Weight %": 40.0, "Trend lines": "", "Stand-ins": "",
+        "holdings": [{"Ticker": "SPY", "Weight %": 60.0, "Stand-ins": "", "Note": "S&P 500"},
+                     {"Ticker": "IEF", "Weight %": 40.0, "Stand-ins": "",
                       "Note": "7-10y Treasuries"}],
         "rebalance": "Monthly"},
 }

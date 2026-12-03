@@ -9096,10 +9096,19 @@ def render_portfolio_table():
     """The holdings editor; returns the table as it now stands."""
 
     # Tables saved before the column was renamed keep their values.
-    holdings = st.session_state["portfolio_holdings"].rename(columns={"Vol target %": "Vola target %", "Weighting": "Sizing"}) \
-        .reindex(columns=portfolio.COLUMNS)
+    holdings = st.session_state["portfolio_holdings"].rename(columns={"Vol target %": "Vola target %", "Weighting": "Sizing"})
+    # Tables from before Trend lines was split into Trend line / Trend period / Period type: '200' = SMA, 200 Day.
+    if "Trend lines" in holdings.columns:
+        split = pd.DataFrame([portfolio.trend_columns(row) for row in holdings.to_dict("records")],
+                             columns=portfolio.TREND_COLUMNS, index=holdings.index)
+        holdings = holdings.drop(columns=["Trend lines", *[c for c in portfolio.TREND_COLUMNS if c in holdings]]) \
+            .join(split)
+    holdings = holdings.reindex(columns=portfolio.COLUMNS)
     # Tables from before the Buy column: the pyramid was a sizing; a blank Buy means above trend line.
-    for column in ("Sizing", "Buy"):
+    holdings["Trend period"] = holdings["Trend period"].map(
+        lambda v: "" if v is None or (isinstance(v, float) and np.isnan(v)) else (f"{v:g}" if isinstance(v, float) else str(v)))
+    holdings["Period type"] = holdings["Period type"].fillna("Day")
+    for column in ("Sizing", "Buy", "Trend line", "Period type"):
         holdings[column] = holdings[column].astype(object)
     was_pyramid = holdings["Sizing"].eq(portfolio.PYRAMID)
     holdings.loc[was_pyramid, "Buy"] = portfolio.PYRAMID
@@ -9125,16 +9134,27 @@ def render_portfolio_table():
                      "1 / each one's volatility (63-day), so calmer assets get more (risk parity)."),
             "Buy": st.column_config.SelectboxColumn(
                 "Buy", options=portfolio.BUY_OPTIONS, default=portfolio.BUY_TREND,
-                help="Above trend line: the whole weight when the trend lines turn on (blank Trend lines = always "
+                help="Above trend line: the whole weight when the trend line turns on (blank Trend line = always "
                      "held). Pyramid (Livermore): a first part when they turn on, more each time the close is "
                      "another step above that day's close, never below it; set First buy %, Each add % and Add "
-                     "every +% in this row (needs Trend lines)."),
-            "Trend lines": st.column_config.TextColumn(
-                "Trend lines",
-                help="Moving averages in trading days, each owning a slice of the holding; a slice is held while "
-                     "the close is above its line and sits in cash below it. '200' = all on or all off around the "
-                     "200-day line. '20, 50, 100, 200' = 25% per line, so the position steps down as the shorter "
-                     "trends turn first. '50:40, 200:60' = unequal slices. Blank = always held."),
+                     "every +% in this row (needs a Trend line)."),
+            "Trend line": st.column_config.SelectboxColumn(
+                "Trend line", options=portfolio.TREND_METHODS,
+                help="SMA: simple average of the last N closes. EMA: exponential average (recent closes count "
+                     "more). On while the close is above it, in cash below. BOCPD: changepoint detection; on while "
+                     "returns since the last detected change average above zero (more likely than not). "
+                     "Blank = always held."),
+            "Trend period": st.column_config.TextColumn(
+                "Trend period",
+                help="How many periods (of the Period type). SMA/EMA: the length of the average, e.g. 200 Day or "
+                     "10 Month. BOCPD: the expected time between changes, e.g. 48 Month (about 1000 trading days). "
+                     "Several numbers split the holding into slices, one per line: '20, 50, 100, 200' = 25% each, "
+                     "so the position steps down as the shorter trends turn first; '50:40, 200:60' = unequal "
+                     "slices."),
+            "Period type": st.column_config.SelectboxColumn(
+                "Period type", options=portfolio.PERIOD_TYPES, default="Day",
+                help="Day: the line uses daily closes and is checked every day. Week / Month / Quarter / Year: it "
+                     "uses the closes at the end of each week, month, ... and is checked only then."),
             "First buy %": st.column_config.NumberColumn(
                 "First buy %", min_value=5.0, max_value=100.0, format="%.0f",
                 help="Pyramid rows: share of the Weight % bought when the trend turns on. Blank = 25."),
@@ -9225,24 +9245,25 @@ def portfolio_figure(returns, bench, bench_name, max_dd):
     return fig
 
 
-def portfolio_trend_text(series, lines):
-    """'Above 200-day (+3.2%)' for one line; 'Held 75%: above 50, 100, 200; below 20 (-1.2%)' for several."""
+def portfolio_trend_text(series, holding):
+    """'On: 200-day SMA (+3.2%)' for one line; 'Held 75%: on 50, 100, 200; off 20 (-1.2%)' for several.
 
+    SMA/EMA: the close vs the line as of its last check. BOCPD: the chance that returns since the last change are up.
+    """
+
+    if holding is None or not holding.trend_lines:
+        return ""
+    lines = portfolio.trend_now(series, holding)
     if not lines:
         return ""
-    gaps = {}
-    for days, _ in lines:
-        average = series.rolling(days).mean().iloc[-1] if len(series) >= days else np.nan
-        gaps[days] = (series.iloc[-1] / average - 1) * 100 if pd.notna(average) else np.nan
     if len(lines) == 1:
-        days = lines[0][0]
-        gap = gaps[days]
-        return "" if pd.isna(gap) else f"{'Above' if gap > 0 else 'Below'} {days}-day avg ({gap:+.1f}%)"
-    held = sum(share for days, share in lines if gaps[days] > 0)
-    above = [str(days) for days, _ in lines if gaps[days] > 0]
-    below = [f"{days} ({gaps[days]:+.1f}%)" for days, _ in lines if not gaps[days] > 0]
-    parts = ([f"above {', '.join(above)}"] if above else []) + ([f"below {', '.join(below)}"] if below else [])
-    return f"Held {held * 100:.0f}%: " + "; ".join(parts)
+        periods, _, on, detail = lines[0]
+        return f"{'On' if on else 'Off'}: {portfolio.trend_label(holding)}" + (f" ({detail})" if detail else "")
+    held = sum(share for _, share, on, _ in lines if on)
+    on_lines = [str(periods) for periods, _, on, _ in lines if on]
+    off_lines = [f"{periods} ({detail})" if detail else str(periods) for periods, _, on, detail in lines if not on]
+    parts = ([f"on {', '.join(on_lines)}"] if on_lines else []) + ([f"off {', '.join(off_lines)}"] if off_lines else [])
+    return f"Held {held * 100:.0f}% ({portfolio.trend_label(holding)}): " + "; ".join(parts)
 
 
 def portfolio_weights_table(spec, result, closes, account):
@@ -9258,8 +9279,8 @@ def portfolio_weights_table(spec, result, closes, account):
             continue
         price = closes[h.ticker].dropna() if h.ticker in closes else pd.Series(dtype=float)
         price_now = float(price.iloc[-1]) if not price.empty else np.nan
-        lines = next((x.trend_lines for x in spec.holdings if x.ticker == h.ticker and x.trend_lines), ())
-        trend = portfolio_trend_text(result.prices[h.ticker].dropna(), lines)
+        lined = next((x for x in spec.holdings if x.ticker == h.ticker and x.trend_lines), None)
+        trend = portfolio_trend_text(result.prices[h.ticker].dropna(), lined)
         dollars = target[h.ticker] * account
         rows.append({"Ticker": h.ticker, "Note": notes.get(h.ticker, ""),
                      "Target %": target[h.ticker] * 100, "Held now %": held[h.ticker] * 100,
