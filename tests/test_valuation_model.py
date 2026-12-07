@@ -429,10 +429,22 @@ def test_now_is_the_chain_without_forward_assumptions():
     assert moved["now_price"] == pytest.approx(values["now_price"]) and moved["model_price"] < values["model_price"]
     table = now_and_forward(hiked).set_index("Step")
     assert table.loc["Policy rate %", "Model"] == 4.0 and table.loc["Policy rate %", "Risk-adjusted"] == 4.5
-    assert table.loc["Fair value", "Change"] == pytest.approx(moved["model_price"] - moved["now_price"])
+    assert table.loc["Fair value", "Total change"] == pytest.approx(moved["model_price"] - moved["now_price"])
+    # The forward rate is a risk change: the +Growth column keeps the model's rate and P/E.
+    assert table.loc["Policy rate %", "+Growth"] == 4.0 and table.loc["Policy rate %", "Risk change"] == pytest.approx(0.5)
+    assert table.loc["Fair value", "Growth change"] + table.loc["Fair value", "Risk change"] == pytest.approx(
+        table.loc["Fair value", "Total change"])
     # Growth is forward too: the default cases lift the forward EPS above the clean trailing EPS.
     grown = latest_values(rate_run(4.0))
     assert grown["held_eps"] > grown["held_clean_eps"] and grown["now_price"] == pytest.approx(values["now_price"])
+    steps = now_and_forward(rate_run(4.0)).set_index("Step")
+    assert steps.loc["EPS", "+Growth"] == pytest.approx(grown["held_eps"])
+    assert steps.loc["P/E", "+Growth"] == pytest.approx(grown["now_pe"])
+    assert steps.loc["Fair value", "+Growth"] == pytest.approx(grown["held_eps"] * grown["now_pe"])
+    assert steps.loc["Fair value", "Growth change"] > 0 and steps.loc["EPS", "Risk change"] == pytest.approx(0)
+    from analysis.valuation_model import growth_step_equations
+    lines = growth_step_equations(now_and_forward(rate_run(4.0)))
+    assert lines[0].startswith("Model: fair value = EPS x P/E") and lines[-1].startswith("Total:")
     # Register items count only forward.
     items = register([["Cyclicality", "Risk", "General", "Beyond horizon", None, None, 3, "Modelled", "", ""]])
     quarters = make_quarters()

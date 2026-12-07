@@ -238,6 +238,7 @@ from analysis.valuation_model import (
     implied_dials,
     market_implied_probabilities,
     now_and_forward,
+    growth_step_equations,
     latest_values,
     model_params,
     preset_params,
@@ -5813,11 +5814,17 @@ def render_now_and_forward(result):
     if table.empty:
         return
     st.markdown("**Model vs risk-adjusted**")
+    numbers = [column for column in table.columns if column != "Step"]
     st.dataframe(table, hide_index=True, width="stretch",
-                 column_config={column: st.column_config.NumberColumn(format="%.2f") for column in ["Model", "Risk-adjusted", "Change"]})
-    st.caption("Model: the last four quarters' clean EPS with no growth or margin change, no register items, "
-               "at today's policy rate. Risk-adjusted: the same with the Forward assumptions (forward rate, growth and margin cases and "
-               "their weights, register items).")
+                 column_config={column: st.column_config.NumberColumn(format="%.2f") for column in numbers})
+    st.caption("Read left to right, one change at a time. Model: the last four quarters' clean EPS with no growth or margin "
+               "change, no register items, at today's policy rate. +Growth: the forward EPS (next four quarters from the growth "
+               "and margin cases and their weights, plus register EPS items) swapped in; rates and P/E stay the model's. "
+               "Risk-adjusted: the risk changes applied on top (forward rate and yield, risk premium, register P/E points, "
+               "P/E cap). Growth change = +Growth - Model; Risk change = Risk-adjusted - +Growth; Total change = both.")
+    lines = growth_step_equations(table)
+    if lines:
+        st.markdown("\n".join(f"- {line}" for line in lines))
 
 
 def render_rate_cases(result):
