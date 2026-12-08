@@ -943,11 +943,28 @@ def test_pe_growth_can_use_the_latest_quarter():
     quarters = make_quarters(count=16, growth=0.0)
     quarters.loc[quarters.index[-1], ["Revenue", "Net_Income"]] *= 1.2
     close = make_close(quarters)
-    base = {"anchor_source": "Fundamentals", "peer_weight": 1.0, "pe_growth_latest_share": 1.0}
+    base = {"anchor_source": "Fundamentals", "peer_weight": 1.0, "pe_growth_latest_share": 1.0, "latest_growth_quarters": 1}
     quarter = run_model(quarters, close, None, model_params({**base, "pe_growth_latest": "Latest quarter"}))
     year = run_model(quarters, close, None, model_params({**base, "pe_growth_latest": "4 quarters"}))
     assert quarter["daily"]["rule_growth"].iloc[-1] == pytest.approx(20.0, abs=0.5)
     assert year["daily"]["rule_growth"].iloc[-1] == pytest.approx(5.0, abs=0.5)
+    # Averaged over the last 2 releases (the default), the jump counts half: (0 + 20) / 2.
+    two = run_model(quarters, close, None, model_params({**base, "latest_growth_quarters": 2}))
+    assert two["daily"]["rule_growth"].iloc[-1] == pytest.approx(10.0, abs=0.5)
+    assert two["daily"]["held_quarter_yoy"].iloc[-1] == pytest.approx(20.0)  # the shown figure stays the latest
+
+
+def test_growth_half_life_moves_gradually():
+    # Steady growth that turns into a dip: the rule's half-life drops at once, the average over 4 releases eases.
+    quarters = make_quarters(count=24, growth=0.02)
+    quarters.loc[quarters.index[-1], ["Revenue", "Net_Income"]] *= 0.7
+    close = make_close(quarters)
+    base = {"anchor_source": "Fundamentals", "peer_weight": 1.0}
+    one = run_model(quarters, close, None, model_params({**base, "half_life_quarters": 1}))["daily"]["growth_half_life"]
+    four = run_model(quarters, close, None, model_params({**base, "half_life_quarters": 4}))["daily"]["growth_half_life"]
+    jump_one = (one.diff().abs()).max()
+    jump_four = (four.diff().abs()).max()
+    assert jump_one > 0 and jump_four <= jump_one / 2 + 1e-9
 
 
 def test_fundamental_pe_pays_for_growth():

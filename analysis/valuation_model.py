@@ -96,6 +96,10 @@ DEFAULT_PARAMS = {
     "use_guidance": False,           # company guidance, when a source gives some, replaces the reported growth
     "quarter_base_effect": True,     # latest-quarter growth vs two years ago when the year-ago quarter had dipped
     "pe_growth_latest_share": 0.5,   # growth for the P/E = this share of the latest year's growth + the rest of the history's
+    "latest_growth_quarters": 2,     # ... the latest growth is the average over this many releases (1 = the last one only).
+                                     # 2 on 132 stocks, 2015-2026: fair value moved 1.75x as much as the price, not 1.96x
+    "half_life_quarters": 1,         # the growth half-life is the average of the rule's over this many releases (1 = the last;
+                                     # 4 made the fair value no steadier on 132 stocks, 2015-2026, so it is off)
     "half_life_from_steadiness": True,  # steady growth earns a longer half-life than a low gross margin gives
     "steady_spread": 2.0,            # ... yearly growth varying by this many points or less earns steady_half_life
     "choppy_spread": 15.0,           # ... and by this many or more earns nothing beyond the gross-margin rule
@@ -339,6 +343,8 @@ BLOCKS = {
                 "base_yield": "Fundamental P/E: yield without rate data %",
                 "terminal_growth": "Fundamental P/E: growth after the growth years %",
                 "reinvest_return": "Fundamental P/E: return on reinvested earnings % (0 = all paid out)",
+                "latest_growth_quarters": "Fundamental P/E: latest growth averaged over releases",
+                "half_life_quarters": "Fundamental P/E: half-life averaged over releases",
                 "growth_half_life_min": "Fundamental P/E: growth half-life at a low gross margin, years",
                 "growth_half_life_max": "Fundamental P/E: growth half-life at a high gross margin, years",
                 "gm_low": "Fundamental P/E: low gross margin %", "gm_high": "Fundamental P/E: high gross margin %",
@@ -1627,6 +1633,15 @@ def run_model(quarters, close, register=None, params=None, peer_pe=None, start=N
     if params.get("pe_growth_latest", "Latest quarter") == "Latest quarter" and "held_quarter_yoy" in daily:
         # The latest quarter against the same quarter a year earlier: the figure the market reacts to.
         latest = daily["held_quarter_yoy"].astype(float).clip(-50, 150).combine_first(latest)
+        count = max(1, int(params.get("latest_growth_quarters", 1)))
+        if count > 1 and "quarter_yoy" in inputs and len(inputs):
+            # One quarter's growth swings with timing (a launch, a big order); the average of the last few releases
+            # keeps the pace without the noise. Each release's figure as known then, so nothing is from later.
+            known = inputs["quarter_yoy"].astype(float).clip(-50, 150)
+            known = known[~known.index.duplicated(keep="last")].dropna()
+            average = known.rolling(count, min_periods=1).mean()
+            held_average = average.reindex(average.index.union(daily.index)).ffill().reindex(daily.index)
+            latest = held_average.combine_first(latest)
     # Guidance in force replaces the reported growth; with none, the last reported quarter is held.
     latest = daily["held_guided_growth"].astype(float).clip(-50, 150).combine_first(latest)
     share = float(np.clip(params["pe_growth_latest_share"], 0, 1))
@@ -1641,6 +1656,15 @@ def run_model(quarters, close, register=None, params=None, peer_pe=None, start=N
         steady = pd.Series([steady_half_life(spread, g, params) for spread, g in
                             zip(daily["held_growth_spread"].astype(float), growth)], index=daily.index, dtype=float)
         margin_half = pd.concat([margin_half, steady], axis=1).max(axis=1)
+    count = max(1, int(params.get("half_life_quarters", 1)))
+    if count > 1 and not quarterly.empty and len(daily):
+        # The rule's half-life can jump at a release (2 years to 6 when growth turns steady, back when it turns
+        # negative), and the P/E is very sensitive to it. Its average over the last few releases moves gradually.
+        updates = pd.DatetimeIndex(quarterly.index.unique()).sort_values()
+        at = margin_half.reindex(margin_half.index.union(updates)).ffill().reindex(updates).dropna()
+        if len(at):
+            smooth = at.rolling(count, min_periods=1).mean()
+            margin_half = smooth.reindex(smooth.index.union(daily.index)).ffill().reindex(daily.index).combine_first(margin_half)
     daily["growth_half_life"], daily["rule_growth"] = margin_half, growth
     daily["beta"] = rolling_beta(close, market_close, daily.index)
     base_erp = (risk_premium_from_beta(daily["beta"], params) if params["erp_from_beta"]
