@@ -9845,8 +9845,6 @@ if check_password():
     with st.spinner("Loading the main indexes..."):
         main_index_prices = load_main_indexes()
 
-    if MOBILE:
-        render_saved_settings_box()
     # on_change="rerun" makes the tabs lazy: only the open tab runs, and its settings fill the sidebar.
     tabs = st.tabs(TAB_NAMES, key="main_tab", on_change="rerun")
     active_tab = st.session_state.get("main_tab") or TAB_NAMES[0]
@@ -9856,7 +9854,6 @@ if check_password():
 
     if not MOBILE:
         st.sidebar.header(active_tab)
-        render_saved_settings_box()
     for tab, label in zip(tabs, TAB_NAMES):
         with tab:
             if not tab_is_open(tab, label):
@@ -9867,3 +9864,5 @@ if check_password():
                 if not st.session_state.get("_settings_restored"):
                     raise
                 show_saved_setting_error(error)
+    # Below the open tab on a phone, at the bottom of the sidebar on a computer.
+    render_saved_settings_box()
