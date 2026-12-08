@@ -5667,13 +5667,22 @@ def render_market_check(result):
     st.caption(
         f"The risk-adjusted fair value is {abs(values['residual_pct']):.0f}% {'above' if above else 'below'} the close. Each row "
         "holds everything else as it is and finds the value of that one dial that would make the risk-adjusted fair value equal "
-        "the close. 'Plausible' means the needed value is inside the range such a dial normally takes; 'Cannot match "
-        "alone' means no value of it closes the gap. The P/E is plausible within a third below to half above the stock's "
+        "the close. 'Plausible' means the needed value is inside the range such a dial normally takes. Dials that no "
+        "value can match are named under the table, and a dial that does not move the price for this stock (the EPS "
+        "haircut when the EPS is built up from GAAP profit) is left out. The P/E is plausible within a third below to half above the stock's "
         "own usual P/E, and is searched past your P/E cap ('Beyond your cap'). With through-cycle EPS, bear weight, "
         "growth and margin only move next year's share of the cycle average ('Little effect'). A parked item is "
         "tried too: a risk can only explain a risk-adjusted fair value that is too high, a product one that is too low.")
-    st.dataframe(dials, hide_index=True, width="stretch", column_config={
-        column: st.column_config.NumberColumn(format="%.1f") for column in ["Current", "Needed", "Change"]})
+    # A dial with no needed value says nothing in the table's numbers: it is named under the table instead.
+    unmatched = dials[dials["Needed"].isna()]
+    matched = dials[dials["Needed"].notna()]
+    if not matched.empty:
+        st.dataframe(matched, hide_index=True, width="stretch", column_config={
+            column: st.column_config.NumberColumn(format="%.1f") for column in ["Current", "Needed", "Change"]})
+    if not unmatched.empty:
+        st.caption("No value of these dials closes the gap on its own: "
+                   + "; ".join(f"{row['Dial']} ({row['Read'][0].lower() + row['Read'][1:]})"
+                               for row in unmatched.to_dict("records")) + ".")
     implied, applied = values.get("implied_premium_pct", np.nan), values.get("premium_pct", 0.0)
     if np.isfinite(implied):
         st.caption(f"Market premium: before any premium of yours, the close is {implied:+.0f}% from the model. "

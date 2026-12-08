@@ -1888,6 +1888,11 @@ def _implied_dials(result, on=None):
     rows = []
 
     def add(name, block, now, low, high, plausible, unit, price_at):
+        # A dial that does not move the price anywhere in its range is switched off for this stock (the EPS haircut
+        # under the build-up, which starts from GAAP profit): it has nothing to say about the gap, so it gets no row.
+        ends = price_at(low), price_at(high)
+        if all(np.isfinite(ends)) and np.isclose(ends[0], ends[1], rtol=1e-9, atol=1e-9):
+            return
         needed = _solve(price_at, low, high, target)
         rows.append({"Dial": name, "Block": block, "Current": now, "Needed": needed if needed is not None else np.nan,
                      "Change": needed - now if needed is not None else np.nan, "Unit": unit,

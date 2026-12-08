@@ -1062,6 +1062,10 @@ def test_run_model_uses_the_build_up_and_falls_back_without_inputs():
     assert plain["bu_on"] == 0 and np.isfinite(plain["eps_base"])
     # The what-if helpers see the same case as the model.
     assert sensitivities(result)["1 point more growth"] > 0
+    # So the market check has no EPS haircut row under the build-up (the dial moves nothing), but has one when scaled.
+    assert "EPS haircut" not in implied_dials(result)["Dial"].tolist()
+    scaled_result = run_model(quarters, close, params={**params, "eps_model": "Scaled EPS"})
+    assert "EPS haircut" in implied_dials(scaled_result)["Dial"].tolist()
 
 
 def test_one_off_hit_in_gaap_ebit_is_floored_by_the_reported_eps():
