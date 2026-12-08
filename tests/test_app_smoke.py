@@ -1014,8 +1014,11 @@ def test_valuation_model_tab(offline, monkeypatch):
     labels = [metric.label for metric in app.metric]
     assert labels[:5] == ["Risk-adjusted fair value per share", "Model fair value, no growth next year", "Close", "Expected EPS", "Risk-adjusted P/E"]
     assert all(metric.value != "n/a" for metric in app.metric[:5])
+    # Bear weight is a dial either way: in the table, or named under it when no weight alone closes the gap.
     assert any(list(frame.value.columns) == ["Dial", "Block", "Current", "Needed", "Change", "Unit", "Read"]
-               and "Bear weight" in frame.value["Dial"].tolist() for frame in app.dataframe)
+               and "Growth in every case" in frame.value["Dial"].tolist() for frame in app.dataframe)
+    assert any("Bear weight" in frame.value["Dial"].tolist() for frame in app.dataframe if "Dial" in frame.value.columns) \
+        or any("Bear weight (cannot match alone)" in element.value for element in app.caption)
     assert any("Goes to" in frame.value.columns and frame.value["In the model"].sum() == 2 for frame in app.dataframe)
 
     # Opening another block shows its parameters and signals.

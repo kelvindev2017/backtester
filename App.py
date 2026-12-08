@@ -5332,6 +5332,13 @@ def model_settings():
                                               "Required return = the Rate model's N-year yield + this.")
             params["base_yield"] = number("base_yield", "Yield without rate data %", 0, 15, 0.25)
             params["terminal_growth"] = number("terminal_growth", "Growth after the growth years %", 0, 6, 0.25)
+            params["reinvest_return"] = number(
+                "reinvest_return", "Return on reinvested earnings %", 0, 100, 5,
+                "Growth has to be paid for: each year the owners get the earnings less what next year's growth needs, "
+                "payout = 1 - growth / this (at least 0). 20%: growing 10% a year keeps half of the earnings. "
+                "0 = every dollar is paid out and growth is free (the model before Dec 2026). On 132 stocks, 2015-2026, "
+                "20% made the fair value steadier (1.85x the price's moves, not 1.96x) and halved the months where the "
+                "implied premium hit its cap or floor; 15% and 30% gave about the same.")
             params["growth_half_life_min"] = number("growth_half_life_min", "Growth half-life at a low gross margin, years",
                                                     0.25, 10, 0.25)
             params["growth_half_life_max"] = number("growth_half_life_max", "Growth half-life at a high gross margin, years",

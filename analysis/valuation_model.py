@@ -83,6 +83,10 @@ DEFAULT_PARAMS = {
     "equity_premium": 4.5,       # ... required return = N-year yield + this, in %
     "base_yield": 4.0,           # ... the yield used when no rates are loaded, in %
     "terminal_growth": 3.0,      # ... growth after the growth years, in %
+    # ... return on the earnings kept to fund growth, in %: each year the owners receive the earnings less what next
+    # year's growth needs (payout = 1 - growth / this, at least 0), as in the standard justified P/E. 0 = every
+    # dollar of earnings is paid out and growth is free (the model before 2026-12).
+    "reinvest_return": 20.0,
     "growth_half_life_min": 0.5,  # ... years for half of the extra growth to fade, at a gross margin of gm_low or less
     "growth_half_life_max": 2.0,  # ... and at gm_high or more: a high gross margin is a moat, so growth lasts longer
     "gm_low": 20.0,
@@ -334,6 +338,7 @@ BLOCKS = {
                 "erp_lookback_years": "Fundamental P/E: look-back for the usual implied premium, years",
                 "base_yield": "Fundamental P/E: yield without rate data %",
                 "terminal_growth": "Fundamental P/E: growth after the growth years %",
+                "reinvest_return": "Fundamental P/E: return on reinvested earnings % (0 = all paid out)",
                 "growth_half_life_min": "Fundamental P/E: growth half-life at a low gross margin, years",
                 "growth_half_life_max": "Fundamental P/E: growth half-life at a high gross margin, years",
                 "gm_low": "Fundamental P/E: low gross margin %", "gm_high": "Fundamental P/E: high gross margin %",
@@ -1043,7 +1048,9 @@ def fundamental_pe(growth, gross_margin, yield_pct, params, horizon=40, half_lif
     fade is in log terms, so 100% or 300% growth is handled: the P/E rises with it without exploding (at a 60% gross
     margin and a 4.3% yield: 30% -> ~28x, 100% -> ~71x, 300% -> ~340x). The P/E is the value of that stream
     discounted at the N-year yield plus the equity risk premium (at least 1 point above the terminal growth), with the
-    terminal growth for ever after ``horizon`` years. NaN without a growth rate.
+    terminal growth for ever after ``horizon`` years. Only what growth does not need reaches the owners: each year's
+    earnings times (1 - next year's growth / ``reinvest_return``), at least 0 (the standard justified P/E,
+    payout = 1 - g / ROE); ``reinvest_return`` 0 pays out every dollar. NaN without a growth rate.
     """
 
     params = model_params(params)
@@ -1056,11 +1063,15 @@ def fundamental_pe(growth, gross_margin, yield_pct, params, horizon=40, half_lif
     half_life = max(1e-6, half_life if half_life is not None and np.isfinite(half_life)
                     else growth_half_life(gross_margin, params))
     start, end = np.log1p(g), np.log1p(terminal)
+    # Growth is not free: what next year's growth needs is kept back at ``reinvest_return`` (payout = 1 - g / r).
+    r = float(params.get("reinvest_return", 0.0) or 0.0) / 100
+    payout = (lambda growth: max(0.0, 1.0 - growth / r)) if r > 0 else (lambda growth: 1.0)
     earnings, value = 1.0, 0.0
     for t in range(1, horizon + 1):
-        value += earnings / (1 + k) ** t
-        earnings *= np.exp(end + (start - end) * 0.5 ** (t / half_life))
-    value += earnings / (k - terminal) / (1 + k) ** horizon
+        step = np.exp(end + (start - end) * 0.5 ** (t / half_life))
+        value += earnings * payout(step - 1) / (1 + k) ** t
+        earnings *= step
+    value += earnings * payout(terminal) / (k - terminal) / (1 + k) ** horizon
     return float(value)
 
 
