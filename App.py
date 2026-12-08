@@ -5307,6 +5307,16 @@ def model_settings():
                 "pe_growth_latest_share", "Growth for the P/E: share of the latest growth", 0, 1, 0.1,
                 "0: the history's growth a year only; 1: the latest year only; 0.5: halfway (less swayed by one "
                 "odd year, quicker to see a change of pace).")
+            params["latest_growth_quarters"] = int(number(
+                "latest_growth_quarters", "Latest growth: average over releases", 1, 8, 1,
+                "The latest quarter's growth against a year ago, averaged over this many releases. One quarter swings "
+                "with timing (a launch, a big order); 2 keeps the pace with less noise (fair value moved 1.75x as much "
+                "as the price on 132 stocks, 2015-2026, against 1.96x with 1). 1 = the last release only."))
+            params["half_life_quarters"] = int(number(
+                "half_life_quarters", "Growth half-life: average over releases", 1, 12, 1,
+                "The half-life from the rules below, averaged over this many releases, so it moves gradually instead "
+                "of jumping (2 to 6 years) when growth turns steady or negative. 1 = the latest release's rule (the "
+                "default: averaging over 4 made the fair value no steadier on 132 stocks, 2015-2026)."))
             params["half_life_from_steadiness"] = st.checkbox(
                 "Half-life from growth steadiness too", key=model_param_key("half_life_from_steadiness"),
                 help="Steady growth (yearly growth varying by 2 points or less over the last 12 releases) earns a "
