@@ -395,21 +395,21 @@ def block_signals_figure(result, block, mobile=False):
 
 def model_price_figure(result, ticker="", mobile=False):
     """The model's output over time: the risk-adjusted fair value and its bear-to-bull range against the close, the P/E the
-    market pays for the risk-adjusted EPS against the risk-adjusted P/E, and the gap between model and close."""
+    market pays for the expected EPS against the risk-adjusted P/E, and the gap between model and close."""
 
     daily, quarterly = result["daily"], result["quarterly"]
     # Room between the panels for each panel's own legend, right under it, and the next panel's title.
     height = 900
     fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=(110 if mobile else 80) / height,
                         row_heights=[0.5, 0.25, 0.25],
-                        subplot_titles=[f"{ticker} model fair value per share and close".strip(),
+                        subplot_titles=[f"{ticker} risk-adjusted fair value per share and close".strip(),
                                         "P/E: what the market pays and what the model accepts",
                                         "Fair value vs close, %"])
     held = _held(quarterly[[f"eps_{name.lower()}" for name in SCENARIOS]] if not quarterly.empty else pd.DataFrame(
         columns=[f"eps_{name.lower()}" for name in SCENARIOS]), daily.index)
     roll = daily["eps_roll"] if "eps_roll" in daily else 1.0
     if {"cycle_on", "cycle_past_sum", "cycle_years_used"} <= set(quarterly.columns):
-        # On through-cycle EPS the cases are next year's share of the cycle mean, like the risk-adjusted EPS, so
+        # On through-cycle EPS the cases are next year's share of the cycle mean, like the expected EPS, so
         # the band sits around the line (one year's bull EPS on its own was 15x the cycle mean for AMD in 2018).
         cycle = _held(quarterly[["cycle_on", "cycle_past_sum", "cycle_years_used"]], daily.index)
         on = (cycle["cycle_on"] == 1) & np.isfinite(cycle["cycle_past_sum"]) & (cycle["cycle_years_used"] > 0)
@@ -417,22 +417,23 @@ def model_price_figure(result, ticker="", mobile=False):
             held[column] = held[column].where(~on, (cycle["cycle_past_sum"] + held[column]) / cycle["cycle_years_used"])
     bear = held["eps_bear"].where(held["eps_bear"] > 0) * roll * daily["acceptable_pe"]
     bull = held["eps_bull"].where(held["eps_bull"] > 0) * roll * daily["acceptable_pe"]
-    # The model fair value (no risk adjustment) is the main line. Its bear and bull band is the risk-adjusted
-    # case range scaled onto it, so the band keeps the same spread around it.
-    model = daily["now_price"] if "now_price" in daily else daily["model_price"]
-    scale = model / daily["model_price"].where(daily["model_price"] > 0)
-    fig.add_trace(go.Scatter(x=daily.index, y=bull * scale, name="Bull case", mode="lines",
+    # The risk-adjusted fair value is the main line: its P/E is set on next year's EPS and applied to next year's EPS,
+    # so its gap with the close is like for like. The band is the bear-to-bull range around it. The model fair value
+    # (no growth next year) puts the same P/E on the last four quarters' EPS and is the dashed line.
+    fig.add_trace(go.Scatter(x=daily.index, y=bull, name="Bull case", mode="lines",
                              line=dict(width=0.6, color=SCENARIO_COLORS["Bull"]),
                              hovertemplate="Bull case: %{y:,.2f}<extra></extra>"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=daily.index, y=bear * scale, name="Bear case", mode="lines", fill="tonexty",
+    fig.add_trace(go.Scatter(x=daily.index, y=bear, name="Bear case", mode="lines", fill="tonexty",
                              fillcolor="rgba(65, 105, 225, 0.10)", line=dict(width=0.6, color=SCENARIO_COLORS["Bear"]),
                              hovertemplate="Bear case: %{y:,.2f}<extra></extra>"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=daily.index, y=model, name="Model fair value", mode="lines",
-                             line=dict(width=2, color="royalblue"),
-                             hovertemplate="Model fair value: %{y:,.2f}<extra></extra>"), row=1, col=1)
     fig.add_trace(go.Scatter(x=daily.index, y=daily["model_price"], name="Risk-adjusted fair value", mode="lines",
-                             line=dict(width=1.4, color="royalblue", dash="dash"),
+                             line=dict(width=2, color="royalblue"),
                              hovertemplate="Risk-adjusted fair value: %{y:,.2f}<extra></extra>"), row=1, col=1)
+    if "now_price" in daily:
+        fig.add_trace(go.Scatter(x=daily.index, y=daily["now_price"], name="Model fair value, no growth next year",
+                                 mode="lines", line=dict(width=1.4, color="royalblue", dash="dash"),
+                                 hovertemplate="Model fair value, no growth next year: %{y:,.2f}<extra></extra>"),
+                      row=1, col=1)
     fig.add_trace(go.Scatter(x=daily.index, y=daily["close"], name="Close", mode="lines",
                              line=dict(width=1.6, color="dimgray"),
                              hovertemplate="Close: %{y:,.2f}<extra></extra>"), row=1, col=1)
@@ -441,23 +442,23 @@ def model_price_figure(result, ticker="", mobile=False):
         fig.add_trace(go.Scatter(x=daily.index, y=daily["close"] / clean.where(clean > 0), name="Market price / last four quarters' EPS",
                                  mode="lines", line=dict(width=1.4, color="dimgray"),
                                  hovertemplate="Market P/E on last four quarters' EPS: %{y:.1f}x<extra></extra>"), row=2, col=1)
-    fig.add_trace(go.Scatter(x=daily.index, y=daily["market_pe"], name="Market price / risk-adjusted EPS", mode="lines",
+    fig.add_trace(go.Scatter(x=daily.index, y=daily["market_pe"], name="Market price / expected EPS", mode="lines",
                              line=dict(width=1.2, color="dimgray", dash="dash"),
                              hovertemplate="Market P/E on model EPS: %{y:.1f}x<extra></extra>"), row=2, col=1)
+    fig.add_trace(go.Scatter(x=daily.index, y=daily["acceptable_pe"], name="Risk-adjusted P/E", mode="lines",
+                             line=dict(width=1.6, color="goldenrod"),
+                             hovertemplate="Risk-adjusted P/E: %{y:.1f}x<extra></extra>"), row=2, col=1)
     if "now_pe" in daily:
         fig.add_trace(go.Scatter(x=daily.index, y=daily["now_pe"], name="Model P/E", mode="lines",
-                                 line=dict(width=1.6, color="goldenrod"),
+                                 line=dict(width=1.4, color="goldenrod", dash="dash"),
                                  hovertemplate="Model P/E: %{y:.1f}x<extra></extra>"), row=2, col=1)
-    fig.add_trace(go.Scatter(x=daily.index, y=daily["acceptable_pe"], name="Risk-adjusted P/E", mode="lines",
-                             line=dict(width=1.4, color="goldenrod", dash="dash"),
-                             hovertemplate="Risk-adjusted P/E: %{y:.1f}x<extra></extra>"), row=2, col=1)
-    if "now_residual_pct" in daily:
-        fig.add_trace(go.Scatter(x=daily.index, y=daily["now_residual_pct"], name="Model fair value vs close", mode="lines",
-                                 line=dict(width=1.6, color="teal"),
-                                 hovertemplate="Model fair value vs close: %{y:+.1f}%<extra></extra>"), row=3, col=1)
     fig.add_trace(go.Scatter(x=daily.index, y=daily["residual_pct"], name="Risk-adjusted fair value vs close", mode="lines",
-                             line=dict(width=1.2, color="teal", dash="dash"),
+                             line=dict(width=1.6, color="teal"),
                              hovertemplate="Risk-adjusted fair value vs close: %{y:+.1f}%<extra></extra>"), row=3, col=1)
+    if "now_residual_pct" in daily:
+        fig.add_trace(go.Scatter(x=daily.index, y=daily["now_residual_pct"], name="Model fair value (no growth next year) vs close",
+                                 mode="lines", line=dict(width=1.2, color="teal", dash="dash"),
+                                 hovertemplate="Model fair value, no growth next year, vs close: %{y:+.1f}%<extra></extra>"), row=3, col=1)
     fig.add_hline(y=0, line=dict(color="gray", width=1, dash="dot"), row=3, col=1)
     # A dotted line at every update of the quarterly part that falls in the window.
     if len(daily):
@@ -480,8 +481,8 @@ def price_and_fundamentals_figure(result, ticker="", mobile=False):
     daily = result["daily"]
     fig = go.Figure()
     for name, label, style in [("close", "Close", dict(width=1.6, color="dimgray")),
-                               ("now_price", "Model fair value", dict(width=2, color="royalblue")),
-                               ("model_price", "Risk-adjusted fair value", dict(width=1.4, color="royalblue", dash="dash"))]:
+                               ("model_price", "Risk-adjusted fair value", dict(width=2, color="royalblue")),
+                               ("now_price", "Model fair value, no growth next year", dict(width=1.4, color="royalblue", dash="dash"))]:
         if name in daily:
             fig.add_trace(go.Scatter(x=daily.index, y=daily[name], name=label, mode="lines", line=style, yaxis="y",
                                      hovertemplate=f"{label}: %{{y:,.2f}}<extra></extra>"))
