@@ -46,10 +46,10 @@ EQUATIONS = {
         r"& \times \frac{m_c}{m} \times \left(1 + \frac{e_c}{100}\right) \end{aligned}",
     ],
     "risk_weighting": [
-        r"\begin{aligned} \text{EPS}_{\text{risk}} = {} & w_{\text{bear}} \times \text{EPS}_{\text{bear}} \\ "
+        r"\begin{aligned} \text{EPS}_{\text{exp}} = {} & w_{\text{bear}} \times \text{EPS}_{\text{bear}} \\ "
         r"& + w_{\text{base}} \times \text{EPS}_{\text{base}} \\ & + w_{\text{bull}} \times \text{EPS}_{\text{bull}} \end{aligned}",
         r"\text{Through-cycle (deep cycles): } \text{EPS}_{\text{cycle}} = \frac{1}{Y}\Big(\sum_{j=1}^{Y-1} \text{EPS}_{\text{4q}, t-4j+4} "
-        r"\times (1 - h) + \text{EPS}_{\text{risk}}\Big)",
+        r"\times (1 - h) + \text{EPS}_{\text{exp}}\Big)",
         r"\text{Auto: on when } \min_t \frac{\text{EPS}_t}{\max_{s \le t} \text{EPS}_s} \le 1 - \frac{F}{100} "
         r"\text{ and trend } g_{\text{cycle}} < G",
     ],
@@ -65,16 +65,17 @@ EQUATIONS = {
         r"h_{GM} = h_{\min} + (h_{\max} - h_{\min}) \times \operatorname{clip}\!\left(\frac{GM - GM_{\text{low}}}{GM_{\text{high}} - GM_{\text{low}}}, 0, 1\right)",
         r"h = \max(h_{GM},\ h_{\text{steady}})",
         r"\text{Beta rule: ERP} = \operatorname{clip}\big(\text{ERP}_0 \times \operatorname{clip}(0.67 \beta + 0.33,\ 0.5,\ 1.8),\ 2.5,\ 8\big)",
-        r"\text{Market-implied (default): } \text{P/E}_{\text{fund}}(\text{ERP}^{*}_m) = \frac{\text{Close}_m}{\text{EPS}_{\text{risk}, m}} \text{ at each month-end } m",
+        r"\text{Market-implied (default): } \text{P/E}_{\text{fund}}(\text{ERP}^{*}_m) = \frac{\text{Close}_m}{\text{EPS}_{\text{exp}, m}} \text{ at each month-end } m",
         r"\text{ERP} = \operatorname{median}_{\text{look-back}}\big(\text{ERP}^{*}_m\big)",
         r"\ln(1 + g_t) = \ln(1 + g_T) + \big(\ln(1 + g) - \ln(1 + g_T)\big)\, 0.5^{t/h}",
         r"E_1 = 1, \quad E_{t+1} = E_t (1 + g_t)",
-        r"\text{P/E}_{\text{fund}} = \sum_{t=1}^{40} \frac{E_t}{(1+r)^t} + \frac{E_{41}}{(r - g_T)(1+r)^{40}}, \qquad r = y_N + \text{ERP}",
+        r"\text{payout}_t = \max\!\left(0,\ 1 - \frac{g_t}{R}\right) \quad (R = 0:\ \text{payout} = 1)",
+        r"\text{P/E}_{\text{fund}} = \sum_{t=1}^{40} \frac{E_t\, \text{payout}_t}{(1+r)^t} + \frac{E_{41}\, \text{payout}_T}{(r - g_T)(1+r)^{40}}, \qquad r = y_N + \text{ERP}",
         r"\text{P/E}^{r}_{\text{own}} = \frac{1}{1 / \text{P/E}_{\text{own}} + t \times \Delta y_{\text{own}} / 100}",
         r"\begin{aligned} \text{anchor} = {} & k \times \text{P/E}_{\text{outside}} \\ & + (1 - k) \times \text{P/E}^{r}_{\text{own}} \end{aligned}",
         r"\begin{aligned} \text{P/E}_{\text{risk}} = {} & \operatorname{clip}(\text{anchor} + a - d_q) \\ & \times (1 + p / 100) \end{aligned}",
     ],
-    "product": [r"\text{Risk-adjusted fair value} = \text{EPS}_{\text{risk}} \times \text{P/E}_{\text{risk}}"],
+    "product": [r"\text{Risk-adjusted fair value} = \text{EPS}_{\text{exp}} \times \text{P/E}_{\text{risk}}"],
     "market_check": [r"\text{Gap} = \left(\frac{\text{Risk-adjusted fair value}}{\text{Close}} - 1\right) \times 100"],
 }
 
@@ -108,7 +109,7 @@ SYMBOLS = {
                        "trained on 2010-2018, they beat the fixed gaps in each year 2019-2025.",
     "risk_weighting": "w: scenario weights, rescaled to add up to 1. Through-cycle EPS: for a deep-cycle company "
                       "the model values the mean of Y yearly EPS figures (the past Y - 1 years' trailing EPS after the "
-                      "haircut h, and next year's risk-adjusted EPS), and its fundamental P/E rests on their trend "
+                      "haircut h, and next year's expected EPS), and its fundamental P/E rests on their trend "
                       "growth g_cycle (0 to G). F: the fall from an earlier high, G: the trend cap; Auto turns it on "
                       "when the EPS fell at least F% and the trend is below G% a year.",
     "rate_model": "y_market: the market's N-year Treasury yield (FRED), r_today: today's policy rate. r_f: policy rate used (your forward rate on the last day, the actual rate before), r_n: neutral "
@@ -121,7 +122,7 @@ SYMBOLS = {
                         "growth history, (TTM revenue per share now / TTM N quarters earlier)^(4/N) - 1 with N the Growth history "
                         "(quarters) setting (within floor and cap), GM: gross margin %, h: half-life in years of the growth above g_T (longer with "
                         "a higher gross margin, or with steady growth: h_steady runs from the low half-life for choppy growth to the steady "
-                        "half-life), g_T: terminal growth, y_N: the Rate model's yield (or the base yield), ERP: equity risk premium, ERP_0 the "
+                        "half-life), g_T: terminal growth, R: return on reinvested earnings (payout_T uses g_T), y_N: the Rate model's yield (or the base yield), ERP: equity risk premium, ERP_0 the "
                         "plain one, β: the stock's 3-year weekly beta to the S&P 500 (when beta scaling is on); ERP*_m: the premium at which the fundamental P/E equals the market's P/E on that month-end (solved within the floor and cap); with the market-implied premium on, the ERP is its median over the look-back months before the day, even when negative (the tab warns when it is below 2.5%), so a change in the yield moves the P/E as the market usually prices it, and the gap to the close says how far today's premium strays from the usual one; from the latest release g, h and "
                         "ERP are your forward values where set. "
                         "p: your market premium % (kept apart from the fundamentals). x: own or peers, Δy_x: yield change from the Rate model, t: share of it passed to the P/E "
@@ -302,11 +303,11 @@ def worked_equations(result, block, on=None):
         terms = r" \\ & + ".join(rf"{_n(weight, 2)} \times {_n(get(f'eps_{name.lower()}'))}" for weight, name in zip(weights, SCENARIOS))
         if get("cycle_on") == 1:
             years = int(get("cycle_years_used")) if np.isfinite(get("cycle_years_used")) else int(params["cycle_years"])
-            return [rf"\begin{{aligned}} \text{{EPS}}_{{\text{{risk}}}} = {{}} & {terms} \\ = {{}} & {_n(get('next_year_eps'))} \end{{aligned}}",
+            return [rf"\begin{{aligned}} \text{{EPS}}_{{\text{{exp}}}} = {{}} & {terms} \\ = {{}} & {_n(get('next_year_eps'))} \end{{aligned}}",
                     rf"\begin{{aligned}} \text{{EPS}}_{{\text{{cycle}}}} = {{}} & ({_n(get('cycle_past_sum'))} + {_n(get('next_year_eps'))}) / {years} "
                     rf"\\ = {{}} & {_n(get('cycle_eps'))} \quad (\text{{trend }} {_n(get('cycle_trend'), 1)}\%,\ "
                     rf"g_{{\text{{cycle}}}} = {_n(float(np.clip(get('cycle_trend'), 0, params['cycle_trend_cap'])), 1)}\%) \end{{aligned}}"]
-        return [rf"\begin{{aligned}} \text{{EPS}}_{{\text{{risk}}}} = {{}} & {terms} \\ = {{}} & {_n(get('risk_adjusted_eps'))} \end{{aligned}}"]
+        return [rf"\begin{{aligned}} \text{{EPS}}_{{\text{{exp}}}} = {{}} & {terms} \\ = {{}} & {_n(get('risk_adjusted_eps'))} \end{{aligned}}"]
     if block in ("item_router", "triage_gate", "item_tracker"):
         _, points = case_effects(result["items"], result["daily"].index[-1] if on is None else on, params)
         return [rf"e = {_n(events, 1)}\% \qquad a = {_n(points, 1)} \text{{ pts}}",
