@@ -536,7 +536,7 @@ def test_a_peer_p_e_above_the_cap_sits_out_the_median():
 
 def test_fundamental_pe_from_growth_and_gross_margin():
     from analysis.valuation_model import fundamental_pe, growth_half_life, quarterly_inputs
-    params = model_params({"anchor_source": "Fundamentals"})
+    params = model_params({"anchor_source": "Fundamentals", "reinvest_return": 0.0})  # every dollar paid out
     # A higher gross margin lets growth last longer: a half-life of 0.5 years at 20% or less, 2 at 60% or more.
     assert growth_half_life(10, params) == 0.5 and growth_half_life(60, params) == 2.0
     assert growth_half_life(40, params) == 1.25 and growth_half_life(np.nan, params) == 1.25
@@ -948,6 +948,22 @@ def test_pe_growth_can_use_the_latest_quarter():
     year = run_model(quarters, close, None, model_params({**base, "pe_growth_latest": "4 quarters"}))
     assert quarter["daily"]["rule_growth"].iloc[-1] == pytest.approx(20.0, abs=0.5)
     assert year["daily"]["rule_growth"].iloc[-1] == pytest.approx(5.0, abs=0.5)
+
+
+def test_fundamental_pe_pays_for_growth():
+    from analysis.valuation_model import fundamental_pe
+    free = model_params({"reinvest_return": 0.0})
+    paid = model_params({"reinvest_return": 20.0})
+    # No growth beyond the terminal 3%: 15% of earnings is kept to fund it (3 / 20), so the P/E is 85% of the free one.
+    assert fundamental_pe(3, None, 4.0, paid, half_life=2) == pytest.approx(0.85 * fundamental_pe(3, None, 4.0, free, half_life=2))
+    # Faster growth costs more of the earnings, so the gap widens with growth and with a longer half-life.
+    ratio = lambda g, h: fundamental_pe(g, None, 5.0, free, half_life=h) / fundamental_pe(g, None, 5.0, paid, half_life=h)
+    assert 1.15 < ratio(10, 2) < ratio(35, 2) < ratio(35, 6)
+    # Growth still adds value, and a higher return on reinvested earnings brings the P/E back towards the free one.
+    assert fundamental_pe(35, None, 5.0, paid, half_life=2) > fundamental_pe(10, None, 5.0, paid, half_life=2)
+    high = model_params({"reinvest_return": 60.0})
+    assert fundamental_pe(20, None, 5.0, paid, half_life=2) < fundamental_pe(20, None, 5.0, high, half_life=2) < \
+        fundamental_pe(20, None, 5.0, free, half_life=2)
 
 
 def test_growth_history_is_set_in_quarters():

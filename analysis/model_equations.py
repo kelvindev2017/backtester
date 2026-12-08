@@ -69,7 +69,8 @@ EQUATIONS = {
         r"\text{ERP} = \operatorname{median}_{\text{look-back}}\big(\text{ERP}^{*}_m\big)",
         r"\ln(1 + g_t) = \ln(1 + g_T) + \big(\ln(1 + g) - \ln(1 + g_T)\big)\, 0.5^{t/h}",
         r"E_1 = 1, \quad E_{t+1} = E_t (1 + g_t)",
-        r"\text{P/E}_{\text{fund}} = \sum_{t=1}^{40} \frac{E_t}{(1+r)^t} + \frac{E_{41}}{(r - g_T)(1+r)^{40}}, \qquad r = y_N + \text{ERP}",
+        r"\text{payout}_t = \max\!\left(0,\ 1 - \frac{g_t}{R}\right) \quad (R = 0:\ \text{payout} = 1)",
+        r"\text{P/E}_{\text{fund}} = \sum_{t=1}^{40} \frac{E_t\, \text{payout}_t}{(1+r)^t} + \frac{E_{41}\, \text{payout}_T}{(r - g_T)(1+r)^{40}}, \qquad r = y_N + \text{ERP}",
         r"\text{P/E}^{r}_{\text{own}} = \frac{1}{1 / \text{P/E}_{\text{own}} + t \times \Delta y_{\text{own}} / 100}",
         r"\begin{aligned} \text{anchor} = {} & k \times \text{P/E}_{\text{outside}} \\ & + (1 - k) \times \text{P/E}^{r}_{\text{own}} \end{aligned}",
         r"\begin{aligned} \text{P/E}_{\text{risk}} = {} & \operatorname{clip}(\text{anchor} + a - d_q) \\ & \times (1 + p / 100) \end{aligned}",
@@ -121,7 +122,7 @@ SYMBOLS = {
                         "growth history, (TTM revenue per share now / TTM N quarters earlier)^(4/N) - 1 with N the Growth history "
                         "(quarters) setting (within floor and cap), GM: gross margin %, h: half-life in years of the growth above g_T (longer with "
                         "a higher gross margin, or with steady growth: h_steady runs from the low half-life for choppy growth to the steady "
-                        "half-life), g_T: terminal growth, y_N: the Rate model's yield (or the base yield), ERP: equity risk premium, ERP_0 the "
+                        "half-life), g_T: terminal growth, R: return on reinvested earnings (payout_T uses g_T), y_N: the Rate model's yield (or the base yield), ERP: equity risk premium, ERP_0 the "
                         "plain one, β: the stock's 3-year weekly beta to the S&P 500 (when beta scaling is on); ERP*_m: the premium at which the fundamental P/E equals the market's P/E on that month-end (solved within the floor and cap); with the market-implied premium on, the ERP is its median over the look-back months before the day, even when negative (the tab warns when it is below 2.5%), so a change in the yield moves the P/E as the market usually prices it, and the gap to the close says how far today's premium strays from the usual one; from the latest release g, h and "
                         "ERP are your forward values where set. "
                         "p: your market premium % (kept apart from the fundamentals). x: own or peers, Δy_x: yield change from the Rate model, t: share of it passed to the P/E "
