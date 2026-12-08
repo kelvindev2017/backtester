@@ -1008,11 +1008,11 @@ def test_valuation_model_tab(offline, monkeypatch):
     charts = [chart.proto.spec for chart in app.get("plotly_chart")]
     # The block diagram, the open block's signals and the risk-adjusted fair value against the close.
     assert any("Quarterly rate" in spec and "Risk weighting" in spec and "Price per share" in spec for spec in charts)
-    assert any("Output: Risk-adjusted EPS" in spec for spec in charts)
+    assert any("Output: Expected EPS (scenario-weighted)" in spec for spec in charts)
     # A "/" is escaped in the chart's JSON, so "Risk-adjusted P/E" is matched up to the slash.
     assert any("Model fair value" in spec and "Risk-adjusted fair value" in spec and "Risk-adjusted P" in spec and "Bear case" in spec for spec in charts)
     labels = [metric.label for metric in app.metric]
-    assert labels[:5] == ["Model fair value per share", "Risk-adjusted fair value per share", "Close", "Risk-adjusted EPS", "Risk-adjusted P/E"]
+    assert labels[:5] == ["Risk-adjusted fair value per share", "Model fair value, no growth next year", "Close", "Expected EPS", "Risk-adjusted P/E"]
     assert all(metric.value != "n/a" for metric in app.metric[:5])
     assert any(list(frame.value.columns) == ["Dial", "Block", "Current", "Needed", "Change", "Unit", "Read"]
                and "Bear weight" in frame.value["Dial"].tolist() for frame in app.dataframe)
@@ -1027,10 +1027,10 @@ def test_valuation_model_tab(offline, monkeypatch):
     assert any("Output: Bear EPS" in chart.proto.spec for chart in app.get("plotly_chart"))
 
     # A parameter changes the risk-adjusted fair value.
-    before = app.metric[1].value
+    before = app.metric[0].value
     app.number_input(key="model_ASMVY_weight_bear").set_value(60.0)
     open_tab(app, "Valuation Model")
-    assert app.metric[1].value != before
+    assert app.metric[0].value != before
 
     # Another ticker starts from the defaults and runs on its reported quarters; the settings survive a tab switch.
     app.text_input(key="model_ticker").input("nvda")
@@ -1175,14 +1175,14 @@ def test_valuation_model_rate_model_and_rate_cases(offline, monkeypatch):
     assert "Expected risk-adjusted fair value" in [metric.label for metric in app.metric]
 
     # Ticking the forward rate starts it at today's rate; a higher forward rate lowers the risk-adjusted fair value.
-    before = app.metric[1].value
+    before = app.metric[0].value
     app.checkbox(key="model_ASMVY_use_forward_rate").check()
     open_tab(app, "Valuation Model")
     assert app.session_state["model_ASMVY_forward_rate"] == pytest.approx(4.0)
-    assert app.metric[1].value == before
+    assert app.metric[0].value == before
     app.number_input(key="model_ASMVY_forward_rate").set_value(5.0)
     open_tab(app, "Valuation Model")
-    assert app.metric[1].value != before
+    assert app.metric[0].value != before
     # The forward assumptions sit together; the Now vs forward table shows what they do.
     assert any(expander.label == "Forward assumptions" for expander in app.expander)
     assert any(expander.label.startswith("Model check") for expander in app.expander)

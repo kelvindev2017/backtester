@@ -4796,7 +4796,7 @@ MODEL_BLOCK_NOTES = {
                         "and the stock's own past median, each moved by the Rate model's yield change (a higher yield lifts the earnings yield 1/P/E point for point), "
                         "then adds the P/E points of the general items and takes off the earnings quality "
                         "deduction. Recomputed every day, because peer prices move every day.",
-    "product": "Risk-adjusted EPS, held since the last release, times the day's risk-adjusted P/E.",
+    "product": "Expected EPS, held since the last release, times the day's risk-adjusted P/E.",
     "market_check": "Compares the risk-adjusted fair value with the close, and works backwards from the close to the value each "
                     "dial would need to explain the gap.",
 }
@@ -5221,7 +5221,7 @@ def model_settings():
             "Value on through-cycle EPS", ["Auto", "On", "Off"], key=model_param_key("cycle_eps"), horizontal=True,
             help="For a deep-cycle company one year's EPS says little: at the bottom the P/E looks huge, at the top "
                  "tiny. Through-cycle EPS is the mean of the past years' trailing EPS (after the haircut) and next "
-                 "year's risk-adjusted EPS, and the fundamental P/E rests on their trend growth. Auto turns it on when "
+                 "year's expected EPS, and the fundamental P/E rests on their trend growth. Auto turns it on when "
                  "the EPS fell deeply from an earlier high and has no strong trend.")
         if params["cycle_eps"] != "Off":
             params["cycle_years"] = st.select_slider("Years in the through-cycle mean", [3, 5, 7, 10],
@@ -5314,7 +5314,7 @@ def model_settings():
             params["market_implied_erp"] = st.checkbox(
                 "Risk premium the market usually asks of this stock", key=model_param_key("market_implied_erp"),
                 help="Each month-end, find the premium at which the fundamental P/E equals the market's P/E (close / "
-                     "risk-adjusted EPS); use its median over the look-back below. The model then respects how the "
+                     "expected EPS); use its median over the look-back below. The model then respects how the "
                      "market usually prices the stock: a change in the yield moves the P/E, and the gap to the close "
                      "shows how far today's premium strays from the usual one. Off: the premium from the rule below.")
             if params["market_implied_erp"]:
@@ -6106,7 +6106,7 @@ def render_valuation_model():
             f"The model has no price for {ticker}: " + (
                 "there is no P/E anchor yet (add peers, or wait for more price history)."
                 if np.isfinite(held) and held > 0 else
-                "its risk-adjusted EPS is a loss, and a P/E cannot value a loss."
+                "its expected EPS is a loss, and a P/E cannot value a loss."
                 if np.isfinite(held) else
                 "it needs four quarters of reported EPS, and Yahoo has fewer. Type a trailing EPS under Earnings "
                 "quality in the settings to run it."))
@@ -6116,16 +6116,18 @@ def render_valuation_model():
     warning = premium_warning(values, result["params"])
     if warning:
         st.warning("⚠️ " + warning)
+    # The headline gap is the risk-adjusted fair value's: its P/E is calibrated on next year's EPS and applied to next
+    # year's EPS. The model fair value puts the same P/E on the last four quarters' EPS (no growth next year), so it
+    # sits below the close by about a year's growth even at the stock's usual premium.
     tiles = st.columns(5)
-    model_value = float(values.get("now_price", np.nan))
-    tiles[0].metric("Model fair value per share", f"{model_value:,.2f}" if np.isfinite(model_value) else "n/a",
-                    f"{values['now_residual_pct']:+.1f}% vs close" if np.isfinite(values.get("now_residual_pct", np.nan)) else None)
-    tiles = tiles[1:]
     tiles[0].metric("Risk-adjusted fair value per share", f"{price:,.2f}" if np.isfinite(price) else "n/a",
                     f"{values['residual_pct']:+.1f}% vs close" if np.isfinite(values.get("residual_pct", np.nan)) else None)
-    tiles[1].metric("Close", f"{values['close']:,.2f}" if np.isfinite(values.get("close", np.nan)) else "n/a")
-    tiles[2].metric("Risk-adjusted EPS", signal_text(values, "risk_adjusted_eps"))
-    tiles[3].metric("Risk-adjusted P/E", signal_text(values, "acceptable_pe"))
+    model_value = float(values.get("now_price", np.nan))
+    tiles[1].metric("Model fair value, no growth next year", f"{model_value:,.2f}" if np.isfinite(model_value) else "n/a",
+                    f"{values['now_residual_pct']:+.1f}% vs close" if np.isfinite(values.get("now_residual_pct", np.nan)) else None)
+    tiles[2].metric("Close", f"{values['close']:,.2f}" if np.isfinite(values.get("close", np.nan)) else "n/a")
+    tiles[3].metric("Expected EPS", signal_text(values, "risk_adjusted_eps"))
+    tiles[4].metric("Risk-adjusted P/E", signal_text(values, "acceptable_pe"))
     render_premium_model(result, ticker)
     render_now_and_forward(result)
     render_model_check(result, inputs, rerun_with)
@@ -6142,13 +6144,13 @@ def render_valuation_model():
     st.selectbox("Open a block", blocks, key="model_block", format_func=lambda key: MODEL_BLOCKS[key]["title"])
     render_model_inspector(result, block)
 
-    st.markdown(f"**{ticker} model fair value against the close, last {years} years**")
+    st.markdown(f"**{ticker} risk-adjusted fair value against the close, last {years} years**")
     show_chart(model_price_figure(result, ticker, mobile=MOBILE), width="stretch")
     st.caption(
         "Every day uses only the results released by then, and the P/E anchor of a day ends the day before. The "
         "parameters and the register are today's, applied to the whole history, so the past line shows what this "
         "model would have said, not what you would have assumed at the time; an item with a Since date starts on "
-        "that date. Solid lines are the model fair value and model P/E (last four quarters' clean EPS at today's rate, no forward assumptions or risk items); dashed lines are the risk-adjusted ones (next year's risk-adjusted EPS at the risk-adjusted P/E). The shaded band runs from the bear to the bull case, with the same spread around the model fair value as the cases have around the risk-adjusted one. Dotted lines are the "
+        "that date. Solid lines are the risk-adjusted fair value and P/E (next year's expected EPS at the risk-adjusted P/E): the P/E is set on next year's EPS, so this is the like-for-like gap with the close. Dashed lines are the model fair value and model P/E with no growth next year (last four quarters' clean EPS at today's rate, no forward assumptions or risk items): it sits below the close by about a year's growth even when the stock is at its usual premium. The shaded band runs from the bear to the bull case. Dotted lines are the "
         "updates of the quarterly part. " + (
             "The P/E anchors are forward P/Es (price / next four quarters' EPS), the same footing as the model's next-"
             "year EPS. Past forward P/Es use only what was known on the day (trailing EPS grown by the history "
@@ -6159,7 +6161,7 @@ def render_valuation_model():
         + "An estimate from stated assumptions, not investment advice.")
     st.markdown(f"**{ticker} price against growth, gross margin and earnings**")
     show_chart(price_and_fundamentals_figure(result, ticker, mobile=MOBILE), width="stretch")
-    st.caption("Close, model fair value and risk-adjusted fair value (dashed) on the left axis; on the right, the revenue growth a year over the growth "
+    st.caption("Close, risk-adjusted fair value and model fair value with no growth next year (dashed) on the left axis; on the right, the revenue growth a year over the growth "
                "history and the gross margin that feed the fundamental P/E, the latest quarter's revenue growth against "
                "the same quarter a year earlier (red: the figure the market reacts to, so it turns 2-3 quarters before "
                "the averages; per share; against two years ago, as a yearly rate, when the year-ago quarter was a "

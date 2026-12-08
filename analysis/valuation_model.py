@@ -174,7 +174,7 @@ SIGNALS = {
     "eps_bear": ("quarterly", "Bear EPS", "", "eps"),
     "eps_base": ("quarterly", "Base EPS", "", "eps"),
     "eps_bull": ("quarterly", "Bull EPS", "", "eps"),
-    "risk_adjusted_eps": ("quarterly", "Risk-adjusted EPS", "", "eps"),
+    "risk_adjusted_eps": ("quarterly", "Expected EPS (scenario-weighted)", "", "eps"),
     "next_year_eps": ("quarterly", "Next year's EPS (risk-adjusted)", "", "eps"),
     "cycle_eps": ("quarterly", "Through-cycle EPS", "", "eps"),
     "cycle_trend": ("quarterly", "Through-cycle EPS trend", "%", "percent"),
@@ -212,7 +212,7 @@ SIGNALS = {
     "yield_ref": ("daily", "Model yield, median over the P/E look-back", "%", "rate"),
     "yield_gap": ("daily", "Yield vs the own P/E's look-back", "%", "rate_change"),
     "forward_gap": ("daily", "Yield change from the forward rate", "%", "rate_change"),
-    "held_eps": ("daily", "Risk-adjusted EPS (rolled forward daily)", "", "eps"),
+    "held_eps": ("daily", "Expected EPS (rolled forward daily)", "", "eps"),
     "eps_roll": ("daily", "Roll-forward factor on next year's EPS", "", "count"),
     "roll_years": ("daily", "Years since the release (roll-forward)", "", "count"),
     "held_pe_adjust": ("daily", "P/E points (held)", "pts", "points"),
@@ -250,10 +250,10 @@ SIGNALS = {
     "now_yield": ("daily", "Model N-year yield at today's rate", "%", "rate"),
     "now_anchor": ("daily", "P/E anchor at today's rate", "x", "multiple"),
     "now_pe": ("daily", "Model P/E (today's rate, no register items)", "x", "multiple"),
-    "now_price": ("daily", "Model fair value (no forward assumptions)", "", "price"),
-    "now_residual_pct": ("daily", "Model fair value, vs close", "%", "percent"),
+    "now_price": ("daily", "Model fair value (no growth next year)", "", "price"),
+    "now_residual_pct": ("daily", "Model fair value (no growth next year), vs close", "%", "percent"),
     "model_price": ("daily", "Risk-adjusted fair value per share", "", "price"),
-    "market_pe": ("daily", "Market price / risk-adjusted EPS", "x", "multiple"),
+    "market_pe": ("daily", "Market price / expected EPS", "x", "multiple"),
     "residual_pct": ("daily", "Risk-adjusted fair value vs close", "%", "percent"),
 }
 
@@ -591,7 +591,7 @@ def through_cycle_eps(past_ttm, forward_eps, clean_share, params, was_on=False, 
     """(through-cycle EPS, its trend growth %, on) for one date.
 
     The yearly figures are the trailing-4-quarter EPS at the latest release and every 4th release before it (the
-    past ``cycle_years`` - 1 years, at least 3, after the haircut) and next year's risk-adjusted EPS. The through-cycle EPS is
+    past ``cycle_years`` - 1 years, at least 3, after the haircut) and next year's expected EPS. The through-cycle EPS is
     their mean; the trend is the log-linear growth through them (0 when any is not positive). Auto turns it on when
     a figure fell at least ``cycle_fall`` % below an earlier high and the trend is below ``cycle_trend_cap``: a
     deep cycle, where one year's EPS says little about the next five. Auto also needs trailing revenue
@@ -1536,7 +1536,7 @@ def run_model(quarters, close, register=None, params=None, peer_pe=None, start=N
         daily["held_cycle_on"] = both["cycle_on"].fillna(0.0) if "cycle_on" in both else 0.0
         daily["held_cycle_trend"] = both["cycle_trend"] if "cycle_trend" in both else np.nan
     # Rolling forward: next year's EPS is the next 12 months from the release. Each day after it the window covers
-    # later months, so the EPS grows at the rate the release set (risk-adjusted EPS over the clean trailing EPS),
+    # later months, so the EPS grows at the rate the release set (expected EPS over the clean trailing EPS),
     # instead of jumping once a quarter. Only what was known at the release is used. Through-cycle EPS stays put.
     daily["eps_roll"], daily["roll_years"] = 1.0, 0.0
     if params["roll_forward_eps"] and not quarterly.empty and params["manual_eps"] <= 0:

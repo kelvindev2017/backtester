@@ -38,7 +38,7 @@ def test_diagram_shows_every_block_with_its_value_and_both_rates(result):
     markers = fig.data[-1]
     assert [row[0] for row in markers.customdata] == list(BLOCKS)
     hover = markers.hovertext[list(BLOCKS).index("risk_weighting")]
-    assert "In: Bear EPS" in hover and "Out: Risk-adjusted EPS" in hover and "Param: Bear weight = 25" in hover
+    assert "In: Bear EPS" in hover and "Out: Expected EPS (scenario-weighted)" in hover and "Param: Bear weight = 25" in hover
     # The chosen block has the heavy border; every block sits inside the drawing.
     assert sum(shape.line.width == 3 for shape in fig.layout.shapes) == 1
     assert all(0 < x < 10 and 0 < y < BOTTOM for x, y in POSITIONS.values())
@@ -68,17 +68,20 @@ def test_block_charts_split_inputs_and_outputs(result):
 def test_price_chart_has_the_model_the_close_and_the_range(result):
     fig = model_price_figure(result, "TEST")
     names = [trace.name for trace in fig.data]
-    assert names[:5] == ["Bull case", "Bear case", "Model fair value", "Risk-adjusted fair value", "Close"]
-    assert {"Model P/E", "Risk-adjusted P/E", "Model fair value vs close"} <= set(names)
+    no_growth = "Model fair value, no growth next year"
+    assert names[:5] == ["Bull case", "Bear case", "Risk-adjusted fair value", no_growth, "Close"]
+    assert {"Model P/E", "Risk-adjusted P/E", "Risk-adjusted fair value vs close",
+            "Model fair value (no growth next year) vs close"} <= set(names)
     daily = result["daily"]
-    model = next(trace for trace in fig.data if trace.name == "Model fair value")
+    model = next(trace for trace in fig.data if trace.name == no_growth)
     assert np.nanmax(np.asarray(model.y, dtype=float)) == pytest.approx(daily["now_price"].max())
     risk = next(trace for trace in fig.data if trace.name == "Risk-adjusted fair value")
-    assert risk.line.dash == "dash" and model.line.dash is None
+    # The risk-adjusted fair value is the main (solid) line, the no-growth model the dashed one.
+    assert model.line.dash == "dash" and risk.line.dash is None
     assert np.nanmax(np.asarray(risk.y, dtype=float)) == pytest.approx(daily["model_price"].max())
-    # The band keeps the cases' spread, moved onto the model fair value: bear <= model <= bull.
+    # The band is the cases' range around the risk-adjusted fair value: bear <= risk-adjusted <= bull.
     bull, bear = (np.asarray(next(t for t in fig.data if t.name == name).y, dtype=float) for name in ["Bull case", "Bear case"])
-    line = np.asarray(model.y, dtype=float)
+    line = np.asarray(risk.y, dtype=float)
     ok = np.isfinite(bull) & np.isfinite(bear) & np.isfinite(line)
     assert ok.any() and (bear[ok] <= line[ok] + 1e-9).all() and (line[ok] <= bull[ok] + 1e-9).all()
 
@@ -144,6 +147,6 @@ def test_premium_figure_shows_market_against_model_and_the_next_quarter():
 def test_block_chart_hides_through_cycle_lines_when_unused(result):
     fig = block_signals_figure(result, "risk_weighting")
     names = {trace.name for trace in fig.data}
-    assert "Risk-adjusted EPS" in names
+    assert "Expected EPS (scenario-weighted)" in names
     assert not names & {"Through-cycle EPS", "Through-cycle EPS on (1 = yes)", "Past years' EPS, summed",
                         "Next year's EPS (risk-adjusted)"}
