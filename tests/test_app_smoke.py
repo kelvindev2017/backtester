@@ -1192,10 +1192,13 @@ def test_valuation_model_rate_model_and_rate_cases(offline, monkeypatch):
     assert "**ASMVY price against growth, gross margin and earnings**" in headings
     assert "**P/E** · Multiple builder" in headings
     assert "**Risk and product items** · Triage gate, Item router" in headings
-    steps = next(frame.value for frame in app.dataframe if list(frame.value.columns) == ["Step", "Model", "Risk-adjusted", "Change"])
+    from analysis.valuation_model import GROWTH_STEP_COLUMNS
+    steps = next(frame.value for frame in app.dataframe if list(frame.value.columns) == GROWTH_STEP_COLUMNS)
     steps = steps.set_index("Step")
     assert steps.loc["Policy rate %", "Model"] == pytest.approx(4.0) and steps.loc["Policy rate %", "Risk-adjusted"] == pytest.approx(5.0)
-    assert steps.loc["P/E", "Change"] < 0  # the higher forward rate lowers the P/E
+    assert steps.loc["P/E", "Risk change"] < 0  # the higher forward rate lowers the P/E
+    assert steps.loc["P/E", "Growth change"] == pytest.approx(0)  # growth swaps the EPS only
+    assert any(element.value.startswith("- Model: fair value = EPS x P/E") for element in app.markdown)
     assert any("risk-adj " in spec and "model " in spec for spec in (chart.proto.spec for chart in app.get("plotly_chart")))
     app.selectbox(key="model_block").select("rate_model")
     open_tab(app, "Valuation Model")

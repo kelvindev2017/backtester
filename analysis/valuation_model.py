@@ -2313,25 +2313,65 @@ def _show(value):
     return f"{value:g}" if isinstance(value, (float, np.floating)) else str(value)
 
 
-def now_and_forward(result, on=None):
-    """Each step of the chain now (today's data, no forward assumption) and forward (with them), side by side.
+GROWTH_STEP_COLUMNS = ["Step", "Model", "Growth change", "+Growth", "Risk change", "Risk-adjusted", "Total change"]
 
-    Rows: policy rate, N-year yield, EPS, P/E, risk-adjusted fair value and its gap to the close. Columns: Now, Forward, Change.
+
+def now_and_forward(result, on=None):
+    """Each step of the chain in three columns: Model, +Growth and Risk-adjusted, with the change from each to the next.
+
+    Model: today's data, no forward assumption (clean trailing EPS, today's rate, no register items).
+    +Growth: the forward EPS (growth and margin cases, register EPS items) swapped in; rates and P/E stay the model's.
+    Risk-adjusted: the forward rate, risk premium, register P/E points and P/E cap applied on top.
+    Rows: policy rate, N-year yield, EPS, P/E, fair value and its gap to the close.
     """
 
     values = latest_values(result, on)
-    columns = ["Step", "Model", "Risk-adjusted", "Change"]
     if not values:
-        return pd.DataFrame(columns=columns)
-    rows = [("Policy rate %", "policy_rate", "forward_rate"), ("N-year yield %", "now_yield", "model_yield"),
-            ("EPS", "held_clean_eps", "held_eps"), ("P/E", "now_pe", "acceptable_pe"),
-            ("Fair value", "now_price", "model_price"), ("vs close %", "now_residual_pct", "residual_pct")]
-    table = [{"Step": label, "Model": values.get(now, np.nan), "Risk-adjusted": values.get(forward, np.nan)}
-             for label, now, forward in rows]
-    frame = pd.DataFrame(table, columns=columns[:3])
-    frame = frame[frame[["Model", "Risk-adjusted"]].notna().any(axis=1)].reset_index(drop=True)
-    frame["Change"] = frame["Risk-adjusted"] - frame["Model"]
-    return frame
+        return pd.DataFrame(columns=GROWTH_STEP_COLUMNS)
+    close = values.get("close", np.nan)
+    forward_eps, model_pe = values.get("held_eps", np.nan), values.get("now_pe", np.nan)
+    growth_price = forward_eps * model_pe if forward_eps > 0 else np.nan
+    growth_gap = (growth_price / close - 1) * 100 if close and close > 0 else np.nan
+    rows = [("Policy rate %", "policy_rate", values.get("policy_rate", np.nan), "forward_rate"),
+            ("N-year yield %", "now_yield", values.get("now_yield", np.nan), "model_yield"),
+            ("EPS", "held_clean_eps", forward_eps, "held_eps"),
+            ("P/E", "now_pe", model_pe, "acceptable_pe"),
+            ("Fair value", "now_price", growth_price, "model_price"),
+            ("vs close %", "now_residual_pct", growth_gap, "residual_pct")]
+    table = [{"Step": label, "Model": values.get(model, np.nan), "+Growth": grown, "Risk-adjusted": values.get(risk, np.nan)}
+             for label, model, grown, risk in rows]
+    frame = pd.DataFrame(table)
+    frame = frame[frame[["Model", "+Growth", "Risk-adjusted"]].notna().any(axis=1)].reset_index(drop=True)
+    frame["Growth change"] = frame["+Growth"] - frame["Model"]
+    frame["Risk change"] = frame["Risk-adjusted"] - frame["+Growth"]
+    frame["Total change"] = frame["Risk-adjusted"] - frame["Model"]
+    return frame[GROWTH_STEP_COLUMNS]
+
+
+def growth_step_equations(table):
+    """Fair value = EPS x P/E for each column of the growth-step table, with the ticker's numbers, as plain lines."""
+
+    if table.empty or not {"EPS", "P/E", "Fair value"} <= set(table["Step"]):
+        return []
+    rows = table.set_index("Step")
+
+    def number(value, digits=2):
+        return f"{value:,.{digits}f}" if pd.notna(value) else "n/a"
+
+    def signed(value):
+        return f"{value:+,.2f}" if pd.notna(value) else "n/a"
+
+    lines = []
+    for column in ["Model", "+Growth", "Risk-adjusted"]:
+        lines.append(f"{column}: fair value = EPS x P/E = {number(rows.loc['EPS', column])} x "
+                     f"{number(rows.loc['P/E', column])}x = {number(rows.loc['Fair value', column])}")
+    lines.append(f"Growth step: EPS {number(rows.loc['EPS', 'Model'])} -> {number(rows.loc['EPS', '+Growth'])} at the same "
+                 f"P/E, fair value {signed(rows.loc['Fair value', 'Growth change'])}")
+    lines.append(f"Risk step: P/E {number(rows.loc['P/E', '+Growth'])}x -> {number(rows.loc['P/E', 'Risk-adjusted'])}x "
+                 f"at the same EPS, fair value {signed(rows.loc['Fair value', 'Risk change'])}")
+    lines.append(f"Total: {number(rows.loc['Fair value', 'Model'])} {signed(rows.loc['Fair value', 'Growth change'])} "
+                 f"{signed(rows.loc['Fair value', 'Risk change'])} = {number(rows.loc['Fair value', 'Risk-adjusted'])}")
+    return lines
 
 
 def premium_warning(values, params):
