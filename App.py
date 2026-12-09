@@ -5361,6 +5361,19 @@ def model_settings():
             if params["market_implied_erp"]:
                 params["erp_lookback_years"] = st.select_slider("Usual premium look-back (years)", [1, 2, 3, 5, 10],
                                                                 key=model_param_key("erp_lookback_years"))
+                params["implied_erp_cap"] = number(
+                    "implied_erp_cap", "Implied premium warning level %", 5, 100, 1,
+                    "A close that implies a premium above this is flagged: the market doubts the model's EPS or growth.")
+                params["erp_cap_applies"] = st.checkbox(
+                    "Stop the implied premium at that level (cap)", key=model_param_key("erp_cap_applies"),
+                    help="On: a month beyond the level counts as the level (the model before Dec 2026). Off: the "
+                         "premium is solved as high as the close needs and only flagged.")
+                params["skip_bounded_erp"] = st.checkbox(
+                    "Leave months at the premium floor or cap out of the usual premium",
+                    key=model_param_key("skip_bounded_erp"),
+                    help="A month whose close needs a premium beyond the floor (-2%) or, when applied, the cap is not "
+                         "measured, only beyond the range, so it would pull the median to the bound. Such months sit out while at "
+                         "least half the usual minimum of measured months (6) remains.")
             params["erp_from_beta"] = st.checkbox(
                 "Risk premium from beta", key=model_param_key("erp_from_beta"),
                 help="The risk premium times the stock's adjusted beta to the S&P 500 (0.67 x raw + 0.33; SPY, "
