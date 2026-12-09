@@ -1943,9 +1943,9 @@ def _implied_dials(result, on=None):
                                     "weight_bull": weights[2] * scale}, routed)
 
     add("Bear weight", "Risk weighting", weights[0], 0, 100, (5, 60), "%", with_bear_weight)
-    add("Growth in every case", "Scenario engine", 0.0, -60, 60, (-15, 15), "pts",
+    add("Growth", "Scenario engine", 0.0, -60, 60, (-15, 15), "pts",
         lambda shift: _shifted_growth_price(state, params, routed, shift))
-    add("Net margin in every case", "Scenario engine", 0.0, -30, 30, (-5, 5), "pts",
+    add("Net margin", "Scenario engine", 0.0, -30, 30, (-5, 5), "pts",
         lambda shift: _point_price(state, _shifted_margin_params(state, params, shift), routed))
     add("EPS haircut", "Earnings quality", params["eps_haircut_pct"], 0, 90, (0, 30), "%",
         lambda haircut: _point_price(state, {**params, "eps_haircut_pct": haircut}, routed))
@@ -1964,7 +1964,7 @@ def _implied_dials(result, on=None):
     if values.get("cycle_on", 0) > 0:
         # Through-cycle EPS is the average over the cycle: these dials only move next year's share of it.
         for row in rows:
-            if row["Dial"] in ("Bear weight", "Growth in every case", "Net margin in every case") \
+            if row["Dial"] in ("Bear weight", "Growth", "Net margin") \
                     and row["Read"] == "Cannot match alone":
                 row["Read"] = "Little effect (through-cycle EPS)"
 
