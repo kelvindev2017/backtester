@@ -167,15 +167,13 @@ def gap_lines(table, horizon="12 months", flag_pct=GAP_FLAG_PCT):
     return lines
 
 
-def horizon_view(table, horizon):
-    """One horizon's columns (Last, Model, Analysts, Model vs analysts %) for a narrow screen."""
+def source_view(table, source):
+    """One source's columns (Last, 3 months, 6 months, 12 months): the analysts' or the model's own table."""
 
-    model, analysts = f"{horizon} Model", f"{horizon} Analysts"
-    view = table[["Metric", "Last", model, analysts]].rename(columns={model: "Model", analysts: "Analysts"})
-    ours, theirs = view["Model"].astype(float), view["Analysts"].astype(float)
-    gap = (ours / theirs - 1) * 100
-    view["Gap %"] = gap.where((ours > 0) & (theirs > 0) & (view["Metric"] != "vs close %"))
-    return view
+    view = table[["Metric", "Last", *[f"{label} {source}" for label in HORIZONS]]]
+    view = view.rename(columns={f"{label} {source}": label for label in HORIZONS})
+    name = "Fair value" if source == "Model" else "Price target"
+    return view.assign(Metric=view["Metric"].replace({"Fair value / target": name}))
 
 
 def direction_colors(table, up="#2e8b57", down="#cd5c5c"):

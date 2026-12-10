@@ -213,7 +213,7 @@ from analysis.what_happened_next import (
 from analysis.guidance import company_guidance
 from analysis.sec_periods import quarters_from_periods
 from analysis.foreign_results import align_units, foreign_quarters, from_log
-from analysis.street_view import HORIZONS, analyst_quarters, direction_colors, gap_lines, horizon_view, street_view
+from analysis.street_view import analyst_quarters, direction_colors, gap_lines, source_view, street_view
 from analysis.valuation_model import (
     BUILD_UP_COLUMNS,
     GUIDANCE_COLUMNS,
@@ -5923,27 +5923,25 @@ def render_street_view(result, inputs, ticker):
     close = latest_values(result).get("close", np.nan)
     table = street_view(close, eps_past, revenue_past, model, analysts)
     st.markdown("**Model vs analysts: 3, 6 and 12 months**")
-    choices = ["All", *HORIZONS]
-    if st.session_state.get("model_street_horizon") not in choices:
-        st.session_state["model_street_horizon"] = "12 months" if MOBILE else "All"
-    horizon = st.segmented_control("Horizon", choices, key="model_street_horizon", label_visibility="collapsed") or "All"
-    shown = table if horizon == "All" else horizon_view(table, horizon)
-    shown = shown[shown.drop(columns=["Metric"]).notna().any(axis=1)].reset_index(drop=True)
-    # Shown as text so a missing figure is a blank cell (Streamlit draws NaN as "None"); colours from the numbers.
-    colors = direction_colors(shown)
-    text = shown.copy()
-    for column in text.columns.drop("Metric"):
-        pattern = "{:+.1f}" if column == "Gap %" else "{:,.2f}"
-        text[column] = [pattern.format(value) if pd.notna(value) else "" for value in shown[column]]
-    styled = text.style.apply(lambda _: colors, axis=None)
-    st.dataframe(styled, hide_index=True, width="stretch",
-                 column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True),
-                                **{column: st.column_config.TextColumn(column, alignment="right")
-                                   for column in text.columns.drop("Metric")}})
+    for source, title in [("Analysts", "Analysts (Yahoo consensus)"), ("Model", "Model")]:
+        shown = source_view(table, source)
+        shown = shown[shown.drop(columns=["Metric", "Last"]).notna().any(axis=1)].reset_index(drop=True)
+        if shown.empty:
+            continue
+        st.markdown(title)
+        # Shown as text so a missing figure is a blank cell (Streamlit draws NaN as "None"); colours from the numbers.
+        colors = direction_colors(shown)
+        text = shown.copy()
+        for column in text.columns.drop("Metric"):
+            text[column] = [f"{value:,.2f}" if pd.notna(value) else "" for value in shown[column]]
+        st.dataframe(text.style.apply(lambda _, colors=colors: colors, axis=None), hide_index=True, width="stretch",
+                     column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True),
+                                    **{column: st.column_config.TextColumn(column, alignment="right")
+                                       for column in text.columns.drop("Metric")}})
     if not (analysts["eps"] or analysts["revenue"] or np.isfinite(analysts["target_mean"])):
         st.caption(f"Yahoo returned no analyst estimates or price targets for {ticker} just now, so only the model is "
                    "shown. Reload the page later to try again.")
-    lines = gap_lines(table, "12 months" if horizon == "All" else horizon)
+    lines = gap_lines(table, "12 months")
     if lines:
         st.markdown("\n".join(f"- {line}" for line in lines))
     target_range = (f" Analysts' 12-month targets range {analysts['target_low']:,.2f} to {analysts['target_high']:,.2f}."
@@ -5951,7 +5949,7 @@ def render_street_view(result, inputs, ticker):
                     else "")
     count = f" ({analysts['count']} analysts at most)" if analysts.get("count") else ""
     st.caption(
-        "Green: above Last; red: below. Gap %: model vs analysts. 4Q: the last four quarters; quarter: the latest quarter reported. A horizon "
+        "Green: above Last; red: below. 4Q: the last four quarters; quarter: the latest quarter reported. A horizon "
         "counts reported quarters: 3 months is after the next report, 6 after two, 12 after four; 4Q is what the "
         "trailing figure will be then. Analysts: Yahoo's "
         f"consensus mean{count}, for the current and next quarter; the two after come from the fiscal-year "

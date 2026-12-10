@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from analysis.street_view import (analyst_quarters, direction_colors, gap_lines, horizon_view, model_quarters,
+from analysis.street_view import (analyst_quarters, direction_colors, gap_lines, model_quarters, source_view,
                                   street_view)
 
 
@@ -55,10 +55,12 @@ def test_gap_lines_horizon_view_and_colors():
     table = street_view(80.0, [2, 2, 3, 3], [], model, analysts)
     lines = gap_lines(table)
     assert any(line.startswith("Fair value / target at 12 months: the model is 50% below") for line in lines)
-    view = horizon_view(table, "12 months")
-    assert list(view.columns) == ["Metric", "Last", "Model", "Analysts", "Gap %"]
+    view = source_view(table, "Analysts")
+    assert list(view.columns) == ["Metric", "Last", "3 months", "6 months", "12 months"]
+    assert view["Metric"].iloc[0] == "Price target"
+    assert source_view(table, "Model")["Metric"].iloc[0] == "Fair value"
     colors = direction_colors(view)
     eps_row = view.index[view["Metric"] == "EPS 4Q"][0]
-    assert "2e8b57" in colors.loc[eps_row, "Analysts"]  # 12 > 10: green
-    price_row = view.index[view["Metric"] == "Fair value / target"][0]
-    assert "cd5c5c" in colors.loc[price_row, "Model"]  # 50 < 80: red
+    assert "2e8b57" in colors.loc[eps_row, "12 months"]  # 12 > 10: green
+    model = source_view(table, "Model")
+    assert "cd5c5c" in direction_colors(model).loc[0, "12 months"]  # 50 < 80: red
