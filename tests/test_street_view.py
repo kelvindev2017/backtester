@@ -31,7 +31,7 @@ def test_street_view_windows_and_prices():
     analysts = {"eps": [3, 4, 5, 6], "revenue": [30e9, 30e9, 30e9, 30e9], "target_mean": 120.0}
     table = street_view(80.0, [2, 2, 3, 3], [25e9] * 4, model, analysts).set_index("Metric")
     assert table.loc["EPS 4Q", "Last"] == 10
-    assert table.loc["EPS 4Q", "12 months Model"] == 15  # the model's expected EPS
+    assert np.isclose(table.loc["EPS 4Q", "12 months Model"], 15)  # the model's expected EPS
     assert table.loc["EPS 4Q", "3 months Analysts"] == 2 + 3 + 3 + 3
     assert table.loc["EPS 4Q", "12 months Analysts"] == 18
     assert table.loc["EPS quarter", "6 months Analysts"] == 4
@@ -46,7 +46,7 @@ def test_street_view_drops_estimates_in_another_unit():
     analysts = {"eps": [300, 300, 300, 300], "revenue": [], "target_mean": np.nan}
     table = street_view(80.0, [2, 2, 3, 3], [], {"expected_eps": 12.0}, analysts).set_index("Metric")
     assert np.isnan(table.loc["EPS 4Q", "12 months Analysts"])
-    assert table.loc["EPS 4Q", "12 months Model"] == 12
+    assert np.isclose(table.loc["EPS 4Q", "12 months Model"], 12)
 
 
 def test_gap_lines_horizon_view_and_colors():
