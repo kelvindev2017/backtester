@@ -95,3 +95,28 @@ def test_model_uses_guidance_in_force_and_holds_reported_growth_without_it():
     # Before the guidance day the reported growth is used.
     earlier = with_guidance["daily"].loc[: release - pd.Timedelta(days=1)]
     assert earlier["held_guided_growth"].isna().all()
+
+
+def test_guidance_days_are_marked_on_the_model_charts():
+    from analysis.model_diagram import (GUIDANCE_COLOR, block_signals_figure, model_price_figure,
+                                        price_and_fundamentals_figure)
+    from analysis.valuation_model import DEFAULT_PARAMS
+    # Guidance is always on and the MDT/BSX settings are the defaults.
+    assert DEFAULT_PARAMS["use_guidance"] is True and DEFAULT_PARAMS["pe_basis"] == "Trailing"
+    assert DEFAULT_PARAMS["pe_lookback_years"] == 3 and DEFAULT_PARAMS["growth_history_quarters"] == 4
+    quarters = make_quarters(count=16, growth=0.0)
+    close = make_close(quarters)
+    release = quarters.index[-1]
+    guidance = guidance_rows([[release, "quarter", release + pd.Timedelta(days=60), "revenue", 1200.0, 1200.0]])
+    result = run_model(quarters, close, None, model_params(), guidance=guidance)
+    for fig in [model_price_figure(result), price_and_fundamentals_figure(result),
+                block_signals_figure(result, "multiple_builder")]:
+        lines = [shape for shape in fig.layout.shapes if shape.line.color == GUIDANCE_COLOR]
+        assert len(lines) == 1 and lines[0].line.dash == "dash"
+        assert pd.Timestamp(lines[0].x0) == release
+        assert "Guidance announced" in [trace.name for trace in fig.data]
+    marker = next(trace for trace in model_price_figure(result).data if trace.name == "Guidance announced")
+    assert float(marker.customdata[0][0]) == pytest.approx(20.0)
+    # Without guidance nothing is marked.
+    plain = model_price_figure(run_model(quarters, close, None, model_params()))
+    assert not [shape for shape in plain.layout.shapes if shape.line.color == GUIDANCE_COLOR]

@@ -73,11 +73,11 @@ DEFAULT_PARAMS = {
     "weight_base": 50.0,
     "weight_bull": 25.0,
     # Multiple builder
-    "pe_basis": "Forward",       # Trailing: P/E on the last four quarters' EPS; Forward: on the next four quarters'
-    "pe_lookback_years": 5,
+    "pe_basis": "Trailing",       # Trailing: P/E on the last four quarters' EPS; Forward: on the next four quarters'
+    "pe_lookback_years": 3,
     "peer_weight": 1.0,          # share of the P/E anchor from the outside view (fundamentals or peers); rest: own median
     "anchor_source": "Fundamentals",  # the outside view: Fundamentals (growth, gross margin, yield) or Peers' median P/E
-    "growth_history_quarters": 12,  # fundamental P/E: revenue growth = the yearly growth (CAGR) over this many quarters
+    "growth_history_quarters": 4,  # fundamental P/E: revenue growth = the yearly growth (CAGR) over this many quarters
     "fund_growth_cap": 300.0,    # ... kept within this cap (high: some companies grow over 100% a year)
     "fund_growth_floor": -50.0,  # ... and floor, in %
     "equity_premium": 4.5,       # ... required return = N-year yield + this, in %
@@ -93,7 +93,7 @@ DEFAULT_PARAMS = {
     "gm_high": 60.0,
     # Rules worked out from the data known on each day, so they hold for the whole history, not only the latest quarter.
     "pe_growth_latest": "Latest quarter",  # latest growth: Latest quarter vs the same quarter a year ago, or 4 quarters
-    "use_guidance": False,           # company guidance, when a source gives some, replaces the reported growth
+    "use_guidance": True,            # company guidance, when a source gives some, replaces the reported growth (always on in the app)
     "quarter_base_effect": True,     # latest-quarter growth vs two years ago when the year-ago quarter had dipped
     "pe_growth_latest_share": 0.5,   # growth for the P/E = this share of the latest year's growth + the rest of the history's
     "latest_growth_quarters": 2,     # ... the latest growth is the average over this many releases (1 = the last one only).

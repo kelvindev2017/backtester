@@ -5328,12 +5328,7 @@ def model_settings():
                      "either side, e.g. a lockdown quarter), the latest quarter is compared with two years ago "
                      "instead, as a yearly rate: "
                      "(Q / Q two years ago)^(1/2) - 1. Stops the bounce-back from reading as a growth spurt.")
-            params["use_guidance"] = st.checkbox(
-                "Use company guidance", key=model_param_key("use_guidance"),
-                help="Revenue guidance read from the company's 8-K press releases (next quarter, else the fiscal "
-                     "year), as growth against the same period a year earlier, per share. It replaces the latest "
-                     "growth from the day it is given until the next quarterly release; with no guidance in force, "
-                     "the last reported quarter is held.")
+            params["use_guidance"] = True  # always on: guidance in force replaces the latest growth
             params["pe_growth_latest_share"] = number(
                 "pe_growth_latest_share", "Growth for the P/E: share of the latest growth", 0, 1, 0.1,
                 "0: the history's growth a year only; 1: the latest year only; 0.5: halfway (less swayed by one "
