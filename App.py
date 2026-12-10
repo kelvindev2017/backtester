@@ -213,6 +213,7 @@ from analysis.what_happened_next import (
 from analysis.guidance import company_guidance
 from analysis.sec_periods import quarters_from_periods
 from analysis.foreign_results import align_units, foreign_quarters, from_log
+from analysis.street_view import HORIZONS, analyst_quarters, direction_colors, gap_lines, horizon_view, street_view
 from analysis.valuation_model import (
     BUILD_UP_COLUMNS,
     GUIDANCE_COLUMNS,
@@ -2574,6 +2575,27 @@ def load_total_return(symbol, start_date_str, end_date_str):
         return close.loc[~close.index.duplicated(keep="last")]
     except Exception:
         return pd.Series(dtype=float)
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def fetch_price_targets(symbol):
+    """Yahoo's analyst 12-month price targets (current, mean, median, high, low); raises when there is no mean."""
+
+    targets = yf.Ticker(symbol).analyst_price_targets or {}
+    if not targets.get("mean"):
+        raise ValueError(f"Yahoo returned no price targets for {symbol}")
+    return dict(targets)
+
+
+def load_price_targets(symbol):
+    """Analyst price targets from Yahoo, or {} when unavailable."""
+
+    for attempt in range(2):  # Yahoo sometimes refuses one call with "Invalid Crumb"
+        try:
+            return fetch_price_targets(symbol)
+        except Exception:
+            continue
+    return {}
 
 
 def load_revenue_estimates(symbol):
@@ -5853,6 +5875,96 @@ def render_now_and_forward(result):
         st.markdown("\n".join(f"- {line}" for line in lines))
 
 
+def street_view_inputs(result, inputs, ticker):
+    """(eps quarters, revenue quarters, model inputs, analyst inputs, note) for the model vs analysts table."""
+
+    quarters = inputs.quarters
+    eps_past = quarters["EPS"].dropna() if "EPS" in quarters else pd.Series(dtype=float)
+    revenue_past = quarters["Revenue"].dropna() if "Revenue" in quarters else pd.Series(dtype=float)
+    values = latest_values(result)
+    required = values.get("model_yield", np.nan) + values.get("pe_erp", np.nan)
+    model = {"expected_eps": values.get("held_eps", np.nan), "fair_value": values.get("model_price", np.nan),
+             "required_return": required, "revenue_growth": values.get("growth_base", np.nan)}
+    source, scale, note = ticker, 1.0, ""
+    estimates = load_earnings_estimates(ticker)
+    targets = load_price_targets(ticker)
+    if ticker in ADR_HOME_LISTINGS and (estimates.empty or "avg" not in estimates or estimates["avg"].isna().all()
+                                        or not targets):
+        # Yahoo keeps the analysts under the home listing: per home share in its currency, converted per ADR at
+        # today's prices (ADR close / home close = shares per ADR x exchange rate).
+        home = ADR_HOME_LISTINGS[ticker][0]
+        end = pd.Timestamp(date.today())
+        home_close = load_data(home, (end - pd.Timedelta(days=30)).strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"), "Daily")
+        both = pd.concat([inputs.close.rename("adr"), home_close["Close"].rename("home")] if "Close" in home_close
+                         else [inputs.close.rename("adr")], axis=1, join="inner").dropna()
+        if "home" in both and len(both):
+            source, scale = home, float(both["adr"].iloc[-1] / both["home"].iloc[-1])
+            estimates, targets = load_earnings_estimates(home), load_price_targets(home)
+            note = f" Analysts' EPS and price targets are {home}'s, converted per ADR at today's prices (x{scale:.3f})."
+    fiscal_year_end = load_fundamental_snapshot(source).get("nextFiscalYearEnd")
+    fiscal_year_end = pd.to_datetime(fiscal_year_end, unit="s") if fiscal_year_end else None
+    revenue_estimates = load_revenue_estimates(ticker)
+    if revenue_estimates.empty and source != ticker:
+        revenue_estimates = load_revenue_estimates(source)
+    analysts = {"eps": analyst_quarters(estimates, eps_past, fiscal_year_end, scale),
+                "revenue": analyst_quarters(revenue_estimates, revenue_past, fiscal_year_end),
+                "target_mean": float(targets["mean"]) * scale if targets.get("mean") else np.nan,
+                "target_low": float(targets["low"]) * scale if targets.get("low") else np.nan,
+                "target_high": float(targets["high"]) * scale if targets.get("high") else np.nan}
+    counts = estimates["numberOfAnalysts"] if "numberOfAnalysts" in estimates else pd.Series(dtype=float)
+    analysts["count"] = int(counts.max()) if len(counts) and counts.notna().any() else None
+    return list(eps_past), list(revenue_past), model, analysts, note
+
+
+def render_street_view(result, inputs, ticker):
+    """The model's and the analysts' EPS, revenue, P/E and price at 3, 6 and 12 months, side by side."""
+
+    eps_past, revenue_past, model, analysts, note = street_view_inputs(result, inputs, ticker)
+    close = latest_values(result).get("close", np.nan)
+    table = street_view(close, eps_past, revenue_past, model, analysts)
+    st.markdown("**Model vs analysts: 3, 6 and 12 months**")
+    choices = ["All", *HORIZONS]
+    if st.session_state.get("model_street_horizon") not in choices:
+        st.session_state["model_street_horizon"] = "12 months" if MOBILE else "All"
+    horizon = st.segmented_control("Horizon", choices, key="model_street_horizon", label_visibility="collapsed") or "All"
+    shown = table if horizon == "All" else horizon_view(table, horizon)
+    shown = shown[shown.drop(columns=["Metric"]).notna().any(axis=1)].reset_index(drop=True)
+    # Shown as text so a missing figure is a blank cell (Streamlit draws NaN as "None"); colours from the numbers.
+    colors = direction_colors(shown)
+    text = shown.copy()
+    for column in text.columns.drop("Metric"):
+        pattern = "{:+.1f}" if column == "Gap %" else "{:,.2f}"
+        text[column] = [pattern.format(value) if pd.notna(value) else "" for value in shown[column]]
+    styled = text.style.apply(lambda _: colors, axis=None)
+    st.dataframe(styled, hide_index=True, width="stretch",
+                 column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True),
+                                **{column: st.column_config.TextColumn(column, alignment="right")
+                                   for column in text.columns.drop("Metric")}})
+    if not (analysts["eps"] or analysts["revenue"] or np.isfinite(analysts["target_mean"])):
+        st.caption(f"Yahoo returned no analyst estimates or price targets for {ticker} just now, so only the model is "
+                   "shown. Reload the page later to try again.")
+    lines = gap_lines(table, "12 months" if horizon == "All" else horizon)
+    if lines:
+        st.markdown("\n".join(f"- {line}" for line in lines))
+    target_range = (f" Analysts' 12-month targets range {analysts['target_low']:,.2f} to {analysts['target_high']:,.2f}."
+                    if np.isfinite(analysts.get("target_low", np.nan)) and np.isfinite(analysts.get("target_high", np.nan))
+                    else "")
+    count = f" ({analysts['count']} analysts at most)" if analysts.get("count") else ""
+    st.caption(
+        "Green: above Last; red: below. Gap %: model vs analysts. 4Q: the last four quarters; quarter: the latest quarter reported. A horizon "
+        "counts reported quarters: 3 months is after the next report, 6 after two, 12 after four; 4Q is what the "
+        "trailing figure will be then. Analysts: Yahoo's "
+        f"consensus mean{count}, for the current and next quarter; the two after come from the fiscal-year "
+        "estimates. Their price targets are 12-month targets, so 3 and 6 months are a straight line from today's "
+        "close. Model: each coming quarter is the same quarter a year earlier times the model's yearly change, so "
+        "EPS at 12 months is the model's expected EPS and revenue grows at its base growth"
+        + (f" ({model['revenue_growth']:+.1f}%)" if np.isfinite(model.get("revenue_growth", np.nan)) else "")
+        + ". Its price is today's risk-adjusted fair value grown at its required return (yield + risk premium"
+        + (f", {model['required_return']:.1f}% a year" if np.isfinite(model.get("required_return", np.nan)) else "")
+        + "; dividends are ignored, so it runs a little high for a payer). P/E = price / the last four quarters' EPS at that point. The model's EPS is after "
+        "its earnings-quality haircut, the analysts' is their adjusted EPS." + target_range + note
+        + " Not investment advice.")
+
 def render_rate_cases(result):
     """The risk-adjusted fair value in a few policy rate cases and their probability-weighted expected value."""
 
@@ -6147,6 +6259,7 @@ def render_valuation_model():
     tiles[4].metric("Risk-adjusted P/E", signal_text(values, "acceptable_pe"))
     render_premium_model(result, ticker)
     render_now_and_forward(result)
+    render_street_view(result, inputs, ticker)
     render_model_check(result, inputs, rerun_with)
 
     blocks = list(MODEL_BLOCKS)

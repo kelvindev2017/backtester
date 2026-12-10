@@ -1,0 +1,64 @@
+import numpy as np
+import pandas as pd
+
+from analysis.street_view import (analyst_quarters, direction_colors, gap_lines, horizon_view, model_quarters,
+                                  street_view)
+
+
+def estimates(q0, q1, y0, y1):
+    return pd.DataFrame({"avg": [q0, q1, y0, y1]}, index=["0q", "+1q", "0y", "+1y"])
+
+
+def test_analyst_quarters_fill_four_from_the_year_estimates():
+    reported = pd.Series([1.0, 1.0, 1.0, 1.0], index=pd.date_range("2025-02-15", periods=4, freq="91D"))
+    ahead = analyst_quarters(estimates(1.1, 1.2, 4.5, 5.6), reported, scale=2.0)
+    assert len(ahead) == 4
+    assert ahead[:2] == [2.2, 2.4]
+    assert all(np.isfinite(ahead))
+
+
+def test_analyst_quarters_empty_without_estimates():
+    assert analyst_quarters(pd.DataFrame(), pd.Series(dtype=float)) == []
+
+
+def test_model_quarters_grow_the_year_ago_quarters():
+    assert model_quarters([9, 1, 2, 3, 4], 1.5) == [1.5, 3.0, 4.5, 6.0]
+    assert model_quarters([1, 2], 1.5) == []
+
+
+def test_street_view_windows_and_prices():
+    model = {"expected_eps": 15.0, "fair_value": 100.0, "required_return": 10.0, "revenue_growth": 20.0}
+    analysts = {"eps": [3, 4, 5, 6], "revenue": [30e9, 30e9, 30e9, 30e9], "target_mean": 120.0}
+    table = street_view(80.0, [2, 2, 3, 3], [25e9] * 4, model, analysts).set_index("Metric")
+    assert table.loc["EPS 4Q", "Last"] == 10
+    assert table.loc["EPS 4Q", "12 months Model"] == 15  # the model's expected EPS
+    assert table.loc["EPS 4Q", "3 months Analysts"] == 2 + 3 + 3 + 3
+    assert table.loc["EPS 4Q", "12 months Analysts"] == 18
+    assert table.loc["EPS quarter", "6 months Analysts"] == 4
+    assert np.isclose(table.loc["Revenue 4Q (B)", "12 months Model"], 120)
+    assert np.isclose(table.loc["Fair value / target", "12 months Model"], 110)
+    assert np.isclose(table.loc["Fair value / target", "6 months Analysts"], 100)  # straight line to the target
+    assert np.isclose(table.loc["vs close %", "12 months Analysts"], 50)
+    assert np.isclose(table.loc["P/E", "12 months Analysts"], 120 / 18)
+
+
+def test_street_view_drops_estimates_in_another_unit():
+    analysts = {"eps": [300, 300, 300, 300], "revenue": [], "target_mean": np.nan}
+    table = street_view(80.0, [2, 2, 3, 3], [], {"expected_eps": 12.0}, analysts).set_index("Metric")
+    assert np.isnan(table.loc["EPS 4Q", "12 months Analysts"])
+    assert table.loc["EPS 4Q", "12 months Model"] == 12
+
+
+def test_gap_lines_horizon_view_and_colors():
+    model = {"expected_eps": 10.0, "fair_value": 50.0, "required_return": 0.0}
+    analysts = {"eps": [3, 3, 3, 3], "target_mean": 100.0}
+    table = street_view(80.0, [2, 2, 3, 3], [], model, analysts)
+    lines = gap_lines(table)
+    assert any(line.startswith("Fair value / target at 12 months: the model is 50% below") for line in lines)
+    view = horizon_view(table, "12 months")
+    assert list(view.columns) == ["Metric", "Last", "Model", "Analysts", "Gap %"]
+    colors = direction_colors(view)
+    eps_row = view.index[view["Metric"] == "EPS 4Q"][0]
+    assert "2e8b57" in colors.loc[eps_row, "Analysts"]  # 12 > 10: green
+    price_row = view.index[view["Metric"] == "Fair value / target"][0]
+    assert "cd5c5c" in colors.loc[price_row, "Model"]  # 50 < 80: red
