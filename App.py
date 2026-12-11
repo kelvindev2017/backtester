@@ -214,7 +214,8 @@ from analysis.guidance import company_guidance
 from analysis.sec_periods import quarters_from_periods
 from analysis.foreign_results import align_units, foreign_quarters, from_log
 from analysis.text_points import as_points
-from analysis.street_view import analyst_quarters, direction_colors, gap_lines, source_view, street_view
+from analysis.street_view import (MISSING, analyst_quarters, direction_marks, gap_lines, source_styles,
+                                  source_view, street_view)
 from analysis.valuation_model import (
     BUILD_UP_COLUMNS,
     GUIDANCE_COLUMNS,
@@ -5896,17 +5897,20 @@ def street_view_inputs(result, inputs, ticker):
     source, scale, note = ticker, 1.0, ""
     estimates = load_earnings_estimates(ticker)
     targets = load_price_targets(ticker)
-    if ticker in ADR_HOME_LISTINGS and (estimates.empty or "avg" not in estimates or estimates["avg"].isna().all()
-                                        or not targets):
-        # Yahoo keeps the analysts under the home listing: per home share in its currency, converted per ADR at
-        # today's prices (ADR close / home close = shares per ADR x exchange rate).
+    adr_scale = np.nan
+    if ticker in ADR_HOME_LISTINGS:
+        # ADR close / home close = home shares per ADR x exchange rate: turns a home figure per share into one per ADR.
         home = ADR_HOME_LISTINGS[ticker][0]
         end = pd.Timestamp(date.today())
         home_close = load_data(home, (end - pd.Timedelta(days=30)).strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"), "Daily")
         both = pd.concat([inputs.close.rename("adr"), home_close["Close"].rename("home")] if "Close" in home_close
                          else [inputs.close.rename("adr")], axis=1, join="inner").dropna()
         if "home" in both and len(both):
-            source, scale = home, float(both["adr"].iloc[-1] / both["home"].iloc[-1])
+            adr_scale = float(both["adr"].iloc[-1] / both["home"].iloc[-1])
+        if np.isfinite(adr_scale) and (estimates.empty or "avg" not in estimates or estimates["avg"].isna().all()
+                                       or not targets):
+            # Yahoo keeps the analysts under the home listing: per home share in its currency.
+            source, scale = home, adr_scale
             estimates, targets = load_earnings_estimates(home), load_price_targets(home)
             note = f" Analysts' EPS and price targets are {home}'s, converted per ADR at today's prices (x{scale:.3f})."
     fiscal_year_end = load_fundamental_snapshot(source).get("nextFiscalYearEnd")
@@ -5921,27 +5925,39 @@ def street_view_inputs(result, inputs, ticker):
                 "target_high": float(targets["high"]) * scale if targets.get("high") else np.nan}
     counts = estimates["numberOfAnalysts"] if "numberOfAnalysts" in estimates else pd.Series(dtype=float)
     analysts["count"] = int(counts.max()) if len(counts) and counts.notna().any() else None
-    return list(eps_past), list(revenue_past), model, analysts, note
+    # Net profit = EPS x shares in the revenue's currency (an ADR's EPS is per ADR in US$; its results are the home's).
+    shares = quarters["Shares"].dropna() if "Shares" in quarters else pd.Series(dtype=float)
+    net_income = quarters["Net_Income"].dropna() if "Net_Income" in quarters else pd.Series(dtype=float)
+    units = 1 / adr_scale if np.isfinite(adr_scale) else 1.0
+    if not len(shares) and len(net_income) >= 4 and len(eps_past) >= 4 and eps_past.tail(4).sum() > 0:
+        # No share count (e.g. a home listing's results): the shares the reported profit and EPS imply.
+        shares = pd.Series([net_income.tail(4).sum() / (eps_past.tail(4).sum() * units)])
+    profit = {"shares": float(shares.iloc[-1]) if len(shares) else np.nan,
+              "eps_to_revenue_units": units, "net_income": list(net_income),
+              "gross_profit": list(quarters["Gross_Profit"].dropna()) if "Gross_Profit" in quarters else []}
+    return list(eps_past), list(revenue_past), model, analysts, note, profit
 
 
 def render_street_view(result, inputs, ticker):
     """The model's and the analysts' EPS, revenue, P/E and price at 3, 6 and 12 months, side by side."""
 
-    eps_past, revenue_past, model, analysts, note = street_view_inputs(result, inputs, ticker)
+    eps_past, revenue_past, model, analysts, note, profit = street_view_inputs(result, inputs, ticker)
     close = latest_values(result).get("close", np.nan)
-    table = street_view(close, eps_past, revenue_past, model, analysts)
+    table = street_view(close, eps_past, revenue_past, model, analysts, profit)
     st.markdown("**Model vs analysts: 3, 6 and 12 months**")
     for source, title in [("Analysts", "Analysts (Yahoo consensus)"), ("Model", "Model")]:
         shown = source_view(table, source)
-        shown = shown[shown.drop(columns=["Metric", "Last"]).notna().any(axis=1)].reset_index(drop=True)
-        if shown.empty:
-            continue
+        if not shown.drop(columns=["Metric", "Last"]).notna().any(axis=None):
+            continue  # nothing from this source at all (e.g. Yahoo gave no estimates): the note below says so
+        # Every row stays, with "-" where there is no figure, so the tables always read the same.
         st.markdown(title)
-        # Shown as text so a missing figure is a blank cell (Streamlit draws NaN as "None"); colours from the numbers.
-        colors = direction_colors(shown)
+        # As text: "-" where there is no figure, ▲ / ▼ against Last; colour by where the value comes from.
+        colors = source_styles(shown, source)
+        marks = direction_marks(shown)
         text = shown.copy()
         for column in text.columns.drop("Metric"):
-            text[column] = [f"{value:,.2f}" if pd.notna(value) else "" for value in shown[column]]
+            text[column] = [f"{value:,.2f} {mark}".strip() if pd.notna(value) else MISSING
+                            for value, mark in zip(shown[column], marks[column])]
         st.dataframe(text.style.apply(lambda _, colors=colors: colors, axis=None), hide_index=True, width="stretch",
                      column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True),
                                     **{column: st.column_config.TextColumn(column, alignment="right")
@@ -5957,7 +5973,9 @@ def render_street_view(result, inputs, ticker):
                     else "")
     count = f" ({analysts['count']} analysts at most)" if analysts.get("count") else ""
     caption(
-        "Green: above Last; red: below. 4Q: the last four quarters; quarter: the latest quarter reported. A horizon "
+        "Brown: from the company's reports. Grey: analysts' estimates (Yahoo). Default colour: the model, the market "
+        "price, and what this app works out (the analysts' 3 and 6 month price and the P/E on it). '-': no figure. "
+        "▲ / ▼: above or below Last. 4Q: the last four quarters; quarter: the latest quarter reported. A horizon "
         "counts reported quarters: 3 months is after the next report, 6 after two, 12 after four; 4Q is what the "
         "trailing figure will be then. Analysts: Yahoo's "
         f"consensus mean{count}, for the current and next quarter; the two after come from the fiscal-year "
@@ -5967,9 +5985,13 @@ def render_street_view(result, inputs, ticker):
         + (f" ({model['revenue_growth']:+.1f}%)" if np.isfinite(model.get("revenue_growth", np.nan)) else "")
         + ". Its price is today's risk-adjusted fair value grown at its required return (yield + risk premium"
         + (f", {model['required_return']:.1f}% a year" if np.isfinite(model.get("required_return", np.nan)) else "")
-        + "; dividends are ignored, so it runs a little high for a payer). P/E = price / the last four quarters' EPS at that point. The model's EPS is after "
+        + "; dividends are ignored, so it runs a little high for a payer). P/E = price / the last four quarters' EPS at that point. Net profit = EPS x the latest diluted shares (analysts "
+        "give EPS, not profit), so it is on the adjusted EPS basis; net margin = net profit / revenue. Gross margin is "
+        "the reported last four quarters only: Yahoo has no analyst forecast of it and the model forecasts the net "
+        "margin. The model's EPS is after "
         "its earnings-quality haircut, the analysts' is their adjusted EPS." + target_range + note
         + " Not investment advice.")
+
 
 def render_rate_cases(result):
     """The risk-adjusted fair value in a few policy rate cases and their probability-weighted expected value."""

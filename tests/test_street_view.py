@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from analysis.street_view import (analyst_quarters, direction_colors, gap_lines, model_quarters, source_view,
+from analysis.street_view import (analyst_quarters, direction_marks, gap_lines, model_quarters, source_styles, source_view,
                                   street_view)
 
 
@@ -59,8 +59,31 @@ def test_gap_lines_horizon_view_and_colors():
     assert list(view.columns) == ["Metric", "Last", "3 months", "6 months", "12 months"]
     assert view["Metric"].iloc[0] == "Price target"
     assert source_view(table, "Model")["Metric"].iloc[0] == "Fair value"
-    colors = direction_colors(view)
+    marks = direction_marks(view)
     eps_row = view.index[view["Metric"] == "EPS 4Q"][0]
-    assert "2e8b57" in colors.loc[eps_row, "12 months"]  # 12 > 10: green
+    assert marks.loc[eps_row, "12 months"] == "▲"  # 12 > 10
     model = source_view(table, "Model")
-    assert "cd5c5c" in direction_colors(model).loc[0, "12 months"]  # 50 < 80: red
+    assert direction_marks(model).loc[0, "12 months"] == "▼"  # 50 < 80
+    styles = source_styles(view, "Analysts")
+    brown, grey = "8b5a2b", "8a8a8a"
+    assert styles.loc[0, "Last"] == ""  # the close: market price
+    assert brown in styles.loc[eps_row, "Last"]
+    assert grey in styles.loc[0, "12 months"] and styles.loc[0, "3 months"] == ""  # target vs interpolated
+    assert grey in styles.loc[eps_row, "6 months"] and grey in styles.loc[eps_row, "12 months"]
+    assert source_styles(model, "Model").loc[eps_row, "3 months"] == ""
+
+
+def test_net_profit_margin_and_gross_margin_rows():
+    model = {"expected_eps": 12.0}
+    analysts = {"eps": [3, 3, 3, 3], "revenue": [30e9] * 4}
+    profit = {"shares": 1e9, "net_income": [2.4e9] * 4, "gross_profit": [12.5e9] * 4}
+    table = street_view(80.0, [2.5] * 4, [25e9] * 4, model, analysts, profit).set_index("Metric")
+    assert np.isclose(table.loc["Net profit 4Q (B)", "Last"], 10)
+    assert np.isclose(table.loc["Net margin %", "Last"], 10)
+    assert np.isclose(table.loc["Gross margin %", "Last"], 50)
+    assert np.isclose(table.loc["Net profit 4Q (B)", "12 months Analysts"], 12)
+    assert np.isclose(table.loc["Net margin %", "12 months Analysts"], 10)
+    assert np.isnan(table.loc["Gross margin %", "12 months Model"])
+    # Shares that do not match the reported profit (another currency or unit): no net profit rows.
+    wrong = street_view(80.0, [2.5] * 4, [25e9] * 4, model, analysts, {**profit, "shares": 30e9}).set_index("Metric")
+    assert np.isnan(wrong.loc["Net profit 4Q (B)", "Last"])
