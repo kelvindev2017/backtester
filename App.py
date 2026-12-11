@@ -213,6 +213,9 @@ from analysis.what_happened_next import (
 from analysis.guidance import company_guidance
 from analysis.sec_periods import quarters_from_periods
 from analysis.foreign_results import align_units, foreign_quarters, from_log
+from analysis.text_points import as_points
+from analysis.street_view import (MISSING, analyst_quarters, direction_marks, gap_lines, source_styles,
+                                  source_view, street_view)
 from analysis.valuation_model import (
     BUILD_UP_COLUMNS,
     GUIDANCE_COLUMNS,
@@ -928,6 +931,13 @@ st.markdown(
 # ============================================================
 # Password protection
 # ============================================================
+
+
+def caption(body, **kwargs):
+    """``st.caption`` with long explanations as points, one sentence each (Kelvin: paragraphs are hard to read)."""
+
+    return st.caption(as_points(body), **kwargs)
+
 
 def check_password():
     """Return True after the correct password has been entered."""
@@ -2268,7 +2278,7 @@ def trading_cost_settings():
             format="%.2f", key="cost_slippage",
             help="How much worse than the chart price each order fills. About 1 cent is typical for liquid large "
             "caps; use more for thinner stocks or fast markets."))
-        st.caption("Charged on every buy and every sell, for every signal rule.")
+        caption("Charged on every buy and every sell, for every signal rule.")
     return OPENING_BAR_COMMISSIONS[plan_label], slippage
 
 
@@ -2294,7 +2304,7 @@ def position_building_settings():
                 "Add every +%", min_value=0.5, max_value=50.0, value=5.0, step=0.5, key="pyramid_step_pct",
                 help="Gain above the entry close needed for each add: the 1st add at entry x (1 + step), the 2nd "
                 "at entry x (1 + 2 x step), and so on, bought at that close."))
-            st.caption(pyramid.describe(first_pct, add_pct, step_pct))
+            caption(pyramid.describe(first_pct, add_pct, step_pct))
     return sizing, first_pct, add_pct, step_pct
 
 
@@ -2576,6 +2586,27 @@ def load_total_return(symbol, start_date_str, end_date_str):
         return pd.Series(dtype=float)
 
 
+@st.cache_data(ttl=21600, show_spinner=False)
+def fetch_price_targets(symbol):
+    """Yahoo's analyst 12-month price targets (current, mean, median, high, low); raises when there is no mean."""
+
+    targets = yf.Ticker(symbol).analyst_price_targets or {}
+    if not targets.get("mean"):
+        raise ValueError(f"Yahoo returned no price targets for {symbol}")
+    return dict(targets)
+
+
+def load_price_targets(symbol):
+    """Analyst price targets from Yahoo, or {} when unavailable."""
+
+    for attempt in range(2):  # Yahoo sometimes refuses one call with "Invalid Crumb"
+        try:
+            return fetch_price_targets(symbol)
+        except Exception:
+            continue
+    return {}
+
+
 def load_revenue_estimates(symbol):
     """Analyst revenue estimates from Yahoo, or an empty frame when unavailable."""
 
@@ -2753,13 +2784,13 @@ def render_signal_analysis(ticker, end_date, signal_settings, risk_settings):
     fundamentals_start = (end_timestamp - pd.DateOffset(years=7)).strftime("%Y-%m-%d")
     is_live = end_timestamp >= pd.Timestamp(date.today()) - pd.Timedelta(days=5)
 
-    st.info(
+    st.info(as_points(
         "**Validation note:** replayed on 52 large US stocks over 2016-2026, the breakout, pullback and reversal "
         "setups did not beat random entry days with the same stops and targets, and the confidence score did not "
         "rank trades better than chance. The moving-average and day-breakout rules were not part of that study. Treat signals as a structured checklist, and use the **Validate** tab on "
         "your own tickers before acting on them."
-    )
-    st.caption(
+    ))
+    caption(
         "Daily/weekly breakout and trend analysis with volume confirmation, a 5-min/15-min entry "
         "trigger, fundamental confirmation and risk-based sizing. The analysis date is the end of the "
         "date range in the settings; it always uses up to 5 years of daily history."
@@ -2785,7 +2816,7 @@ def render_signal_analysis(ticker, end_date, signal_settings, risk_settings):
             "are skipped to avoid look-ahead bias. Fundamentals use only data reported up to that date."
         )
     if dropped_today:
-        st.caption("Today's daily bar is still forming and was excluded - daily signals use completed bars only.")
+        caption("Today's daily bar is still forming and was excluded - daily signals use completed bars only.")
 
     valuation_df, earnings_calculated = build_valuation_data(daily, earnings)
     fundamentals = fundamentals_by_release_date(fundamentals, earnings_calculated)
@@ -2843,11 +2874,11 @@ def render_signal_analysis(ticker, end_date, signal_settings, risk_settings):
             st.subheader("Exit guidance" if exit_only else "Trade plan")
         if exit_only:
             invalidation = report.signal["invalidation"] if report.signal else plan.stop
-            plan_column.info(
+            plan_column.info(as_points(
                 f"Bearish signal in long-only mode: no new position. If you hold {ticker}, consider closing or "
                 f"reducing it, or raise its stop to about {plan.stop:,.2f}. The signal is invalidated if price "
                 f"closes back above {invalidation:,.2f}. The next support zone is near {plan.target:,.2f}."
-            )
+            ))
         else:
             with plan_column:
                 st.table(
@@ -2868,7 +2899,7 @@ def render_signal_analysis(ticker, end_date, signal_settings, risk_settings):
                     )
                 )
                 for note in plan.notes[1:]:
-                    st.caption(note)
+                    caption(note)
         with reasons_column:
             st.subheader("Reasoning")
             st.markdown("**Supporting evidence**")
@@ -2881,7 +2912,7 @@ def render_signal_analysis(ticker, end_date, signal_settings, risk_settings):
 
     if report.components:
         st.subheader("Confidence breakdown")
-        st.caption(
+        caption(
             "Each component scores from -1 (argues against the trade) to +1 (supports it). "
             "Confidence = 50 + 50 x weighted average; unavailable components are left out and the weights re-normalised. "
             "The weights are a starting point and have not been validated against outcomes yet - treat the score as a "
@@ -2903,7 +2934,7 @@ def render_signal_analysis(ticker, end_date, signal_settings, risk_settings):
 
     if report.intraday is not None and report.intraday.session_bars is not None and not report.intraday.session_bars.empty:
         st.subheader(f"Intraday entry - session {report.intraday.session_date}")
-        st.caption(f"Status: {report.intraday.status}. 15-minute bars are resampled from the 5-minute data.")
+        caption(f"Status: {report.intraday.status}. 15-minute bars are resampled from the 5-minute data.")
         show_chart(
             build_intraday_chart(report.intraday, report.signal["trigger"]),
             width="stretch",
@@ -2912,7 +2943,7 @@ def render_signal_analysis(ticker, end_date, signal_settings, risk_settings):
 
     if report.history_summary is not None and not report.history_summary.empty:
         st.subheader("Historical edge of this signal on this ticker")
-        st.caption("Past volume-confirmed signals in the same direction, entering at the next bar's open.")
+        caption("Past volume-confirmed signals in the same direction, entering at the next bar's open.")
         summary = report.history_summary.copy()
         for column in ["Win rate", "Average return", "Median return", "Base win rate (any day)", "Base average return"]:
             summary[column] = summary[column].map(lambda value: "n/a" if pd.isna(value) else f"{value * 100:.1f}%")
@@ -2922,7 +2953,7 @@ def render_signal_analysis(ticker, end_date, signal_settings, risk_settings):
                 st.dataframe(report.history_events, hide_index=True, width="stretch")
 
     if fundamentals is not None and not fundamentals.empty:
-        st.caption(f"Quarterly fundamentals source: {fundamentals_source}.")
+        caption(f"Quarterly fundamentals source: {fundamentals_source}.")
 
     # Report export and notification ----------------------------------------
     st.subheader("Pre-trade report")
@@ -3047,7 +3078,7 @@ def render_robustness(s):
     has_result = bool(result and "weights" in result and json.loads(result["signature"])[4] == s.setup)
     with st.expander("Test optimized settings on other stocks and periods", expanded=has_result):
         if space is None:
-            st.caption("Works on the daily signal rules, not the first-bar day trade.")
+            caption("Works on the daily signal rules, not the first-bar day trade.")
             return
         candidates, result = robustness_settings(s, space)
         if result is None:
@@ -3057,7 +3088,7 @@ def render_robustness(s):
         else:
             tuned_ticker = ", ".join(result.get("tickers") or [json.loads(result["signature"])[0]])
             tune_end, weights, label = result["tune_end"], result["weights"], result["objective_label"]
-        st.caption(
+        caption(
             f"Runs each set of settings with the Backtest's own engine and costs on every stock below, over the "
             f"Backtest date range ({s.start_date} to {s.end_date}, {s.timeframe.lower()} bars). The picks were tuned on "
             f"**{tuned_ticker}**"
@@ -3159,7 +3190,7 @@ def render_robustness_results(stored, names):
         **{column: st.column_config.NumberColumn(format="%.2f") for column in summary.columns if "score" in column or "%" in column},
         "Forward: beats buy & hold": st.column_config.NumberColumn(format="%.0f%% of stocks"),
         "Forward: beats current settings": st.column_config.NumberColumn(format="%.0f%% of stocks")})
-    st.caption(
+    caption(
         "Scores are medians across the stocks (the middle stock, so one outlier can't carry it). \"Other stocks\" "
         f"leaves out {stored['tuned_ticker']}, the stock(s) the picks were tuned on. Settings that only work on the stock "
         "they were tuned on, or only before the forward period, did not find a lasting edge.")
@@ -3172,7 +3203,7 @@ def render_robustness_results(stored, names):
         baseline = columns[1].selectbox("Compared with", baselines, key="robustness_heat_baseline")
         show_chart(robustness_heatmap(yearly, shown, baseline, stored["tickers"], stored["tune_end"]),
                    width="stretch", key="robustness_heatmap")
-        st.caption(
+        caption(
             f"Each cell is the year's return of {shown.lower()} minus {baseline.lower()}, in percentage points: green "
             "means it did better that year. Rows that stay green across stocks and across the forward years are "
             "what a lasting edge looks like; green only on one stock or only before the dashed line is not.")
@@ -3214,7 +3245,7 @@ def robustness_heatmap(yearly, shown, baseline, tickers, tune_end):
 def render_validation(signal_settings, risk_settings, default_end):
     """Validate tab: does the engine make money, and does confidence mean anything?"""
 
-    st.caption(
+    caption(
         "Replays the Signal Analysis engine on every past day the selected setup fired, using only data available "
         "on that day, then simulates the trade plan: entry at the next open, exit at the stop or target (stop assumed "
         "first if both are hit in one bar; gaps fill at the open) or after the maximum holding period. Results are "
@@ -3279,7 +3310,7 @@ def render_validation(signal_settings, risk_settings, default_end):
     if result["key"] != run_key:
         st.warning("The settings changed since this run - press **Run validation** to refresh.")
     if result["failed"]:
-        st.caption(f"No data for: {', '.join(result['failed'])}")
+        caption(f"No data for: {', '.join(result['failed'])}")
 
     trades = result["trades"]
     if trades.empty:
@@ -3309,7 +3340,7 @@ def render_validation(signal_settings, risk_settings, default_end):
             "Edge vs random" if pd.isna(edge_t) else f"Edge vs random (t = {edge_t:.1f})",
             "n/a" if pd.isna(edge) else f"{edge:+.2f}R",
         )
-    st.caption(
+    caption(
         "**Random entries** copy each signal's stop and target distances (in ATR) onto random days of the same "
         "ticker and period. Positive R that random entries also earn comes from market drift and the exit rules - "
         "only the **edge vs random** shows whether the signal's timing adds value (|t| >= 2 to trust it)."
@@ -3317,7 +3348,7 @@ def render_validation(signal_settings, risk_settings, default_end):
 
     base = result["base"]
     if not base.empty:
-        st.caption(
+        caption(
             f"Benchmark - buying these tickers on *any* day in the window and holding 10 bars: "
             f"{(base > 0).mean() * 100:.1f}% of holds were profitable, average {base.mean() * 100:+.2f}%. "
             f"Taken trades averaged {taken_stats.get('Average return', np.nan) * 100:+.2f}% per trade."
@@ -3360,7 +3391,7 @@ def render_validation(signal_settings, risk_settings, default_end):
         )
 
     st.subheader("Does the confidence score mean anything?")
-    st.caption(
+    caption(
         "If confidence works, higher buckets should show a higher average R, and its rank correlation with R should "
         "sit outside the 95% noise band (the range a random score would produce)."
     )
@@ -3807,7 +3838,7 @@ def render_economic_analysis():
                                          help="Each gets its own panel, with the S&P 500 on a right-hand log axis.")
         macro_history = st.select_slider("Economy history", list(HISTORY_CHOICES), value="30y", key="economy_macro_years")
 
-    st.caption(
+    caption(
         "Context, not a timing signal. Over 1992-2026, switching from stocks to Treasuries on inflation, "
         "unemployment, the Fed rate or the yield curve did not beat holding the S&P 500; the better rules mostly "
         "cut the worst fall at a small cost in return. How much to hold elsewhere is mostly a question of how big "
@@ -3840,7 +3871,7 @@ def render_economic_analysis():
             limiter = max(starts, key=starts.get)
             note = (f" ({limiter} has prices only from {starts[limiter]:%b %Y})"
                     if starts[limiter] is not None and starts[limiter] >= first_day - pd.Timedelta(days=7) else "")
-            st.caption(f"Rebased to 100 on {first_day:%d %b %Y}{note}. Stock (S&P 500) is SPY; it, the Treasury ETFs and "
+            caption(f"Rebased to 100 on {first_day:%d %b %Y}{note}. Stock (S&P 500) is SPY; it, the Treasury ETFs and "
                        "GLD are shown with dividends reinvested. Oil is the Brent front-month futures price, which an oil fund "
                        "does not earn (rolling futures costs money); bitcoin is BTC-USD.")
             show_chart(assets_figure(rebased, gap_px=163 if MOBILE else 108,
@@ -3851,7 +3882,7 @@ def render_economic_analysis():
             formats |= {column: "{:+.2f}" for column in table.columns if column.startswith("Correlation")}
             st.dataframe(table.style.format(formats, na_rep="-"),
                          width="stretch")
-            st.caption("Volatility and correlation use weekly returns. A correlation near 0 or below means the asset "
+            caption("Volatility and correlation use weekly returns. A correlation near 0 or below means the asset "
                        "has tended to move on its own when the S&P 500 moves, which is what makes it a diversifier; it "
                        "changes over time (see the bottom panel), e.g. stocks and Treasuries fell together in 2022.")
 
@@ -3881,7 +3912,7 @@ def render_economic_analysis():
     if fig is None:
         st.info("No data in the chosen window.")
         return
-    st.caption("Monthly data from FRED (St. Louis Fed); the S&P 500 index level (^GSPC, no dividends) on a right-hand "
+    caption("Monthly data from FRED (St. Louis Fed); the S&P 500 index level (^GSPC, no dividends) on a right-hand "
                "log axis in every panel. Grey bands are NBER US recessions. Where the lines cross depends only on "
                "how each axis is scaled, so a crossing is not a signal.")
     show_chart(fig, width="stretch")
@@ -3927,7 +3958,7 @@ def render_vix(frame, vix):
     fig.update_layout(title="VIX, last year", height=340, margin=dict(l=10, r=10, t=40, b=10),
                       hovermode="x unified", yaxis=dict(range=[min(10.0, float(view.min()) * 0.95), top]))
     show_chart(fig, width="stretch")
-    st.caption("VIX is the market's expected S&P 500 swing over the next 30 days, from option prices, as a yearly %. "
+    caption("VIX is the market's expected S&P 500 swing over the next 30 days, from option prices, as a yearly %. "
                "Divide by 16 for the expected daily move (VIX 16 is about 1% a day). Low VIX usually means calm, "
                "steady markets; high VIX means bigger, choppier swings.")
 
@@ -3967,7 +3998,7 @@ def render_market_analysis(index_prices):
                               help="Passes while the latest VIX close is below this level. Calm markets are usually below 16-20.")
         vix_threshold = st.number_input("VIX below", 5.0, 80.0, 20.0, 1.0, key="market_gate_vix_level", disabled=not use_vix)
 
-    st.caption(
+    caption(
         "The US market as a whole: index trends (loaded when the app starts) and the breadth of an index's members "
         "(share above their moving averages, share making new 52-week highs or lows). The market filter can gate "
         "the Stock Screener."
@@ -4019,7 +4050,7 @@ def render_market_analysis(index_prices):
         breadth = breadth_history(loaded["prices"], ma_periods=(ma_mid, ma_slow), recent_days=recent_days)
         if not breadth.empty:
             breadth_latest = breadth.dropna(how="all").iloc[-1]
-            st.caption(f"{int(breadth_latest['Stocks'])} stocks with price data.")
+            caption(f"{int(breadth_latest['Stocks'])} stocks with price data.")
             tiles = st.columns(4)
             tiles[0].metric(f"Above SMA {ma_mid}", f"{breadth_latest[f'% above SMA {ma_mid}']:.0f}%")
             tiles[1].metric(f"Above SMA {ma_slow}", f"{breadth_latest[f'% above SMA {ma_slow}']:.0f}%")
@@ -4292,7 +4323,7 @@ def render_industry_analysis(index_prices):
         leaders_metric = st.radio("Quarterly chart", ["Revenue", "Net_Income"], horizontal=True, key="industry_fund_metric",
                                   format_func=lambda value: value.replace("_", " "), disabled=not leaders_on)
 
-    st.caption(
+    caption(
         "Compare industries through their main index (or the ETF that tracks it, where Yahoo has no index history). "
         "With **Normalize** on, every line starts at 100 so moves are comparable."
     )
@@ -4341,7 +4372,7 @@ def render_industry_analysis(index_prices):
                        if column == period_column or column.lower() != period_column.lower()]
             table.index.name = "Industry"
             st.dataframe(table.sort_values(period_column, ascending=False)[columns].style.format(precision=2), width="stretch")
-            st.caption("Trend: Uptrend when the close is above its 50-day SMA and that is above the 200-day SMA; "
+            caption("Trend: Uptrend when the close is above its 50-day SMA and that is above the 200-day SMA; "
                        "Downtrend when both are reversed; otherwise Mixed.")
 
     if leaders_on:
@@ -4390,7 +4421,7 @@ def render_industry_leaders(leaders_text, metric):
                 fundamental_table[column] = fundamental_table[column] / 1e6
         fundamental_table = fundamental_table.rename(columns=lambda c: f"{c} ($M)" if c.endswith("(last Q)") or c.endswith("TTM") else c)
         st.dataframe(fundamental_table.style.format(precision=1), width="stretch")
-        st.caption("Amounts in millions of the reporting currency. YoY compares with the same quarter a year earlier.")
+        caption("Amounts in millions of the reporting currency. YoY compares with the same quarter a year earlier.")
         fig = go.Figure()
         for ticker, frame in quarterly.items():
             if metric in frame:
@@ -4400,7 +4431,7 @@ def render_industry_leaders(leaders_text, metric):
                           margin=dict(l=10, r=10, t=40, b=10))
         show_chart(fig, width="stretch")
     else:
-        st.caption("No quarterly fundamentals were available for these tickers.")
+        caption("No quarterly fundamentals were available for these tickers.")
 
     health = leaders_health(leader_table, (50, 200))
     health_columns = st.columns(4)
@@ -4560,7 +4591,7 @@ def render_fundamentals(ticker, years=VALUATION_HISTORY_YEARS, log_price=False, 
         revenue = fundamentals["Revenue"].dropna()
         yoy = trend.get("Revenue YoY %")
         margin = trend.get("Net margin %")
-        st.caption(
+        caption(
             f"Revenue last quarter: {revenue.iloc[-1] / 1e6:,.0f}M in its reporting currency"
             + (f", {yoy:+.1f}% year on year" if yoy is not None and pd.notna(yoy) else "")
             + (f". Net margin {margin:.1f}%." if margin is not None and pd.notna(margin) else ".")
@@ -4582,7 +4613,7 @@ def render_fundamentals(ticker, years=VALUATION_HISTORY_YEARS, log_price=False, 
         price_change = price_yoy(valuation["Close"]).loc[history_start:]
         growth = {"Revenue": yoy_change(revenue), "EPS": yoy_change(all_eps)}
         # Captions follow the panel order: growth vs price above the chart, valuation below it.
-        st.caption(correlation_text({name: growth_price_correlation(series.loc[history_start:], price_change)
+        caption(correlation_text({name: growth_price_correlation(series.loc[history_start:], price_change)
                                      for name, series in growth.items()}))
         show_chart(revenue_pe_figure(revenue, trailing_pe, estimates, peg=peg, eps=eps, eps_estimates=eps_estimates,
                                      price_change=price_change, growth=growth,
@@ -4592,9 +4623,9 @@ def render_fundamentals(ticker, years=VALUATION_HISTORY_YEARS, log_price=False, 
                                      releases=reactions.loc[reactions["Release"] >= pd.Timestamp(history_start)],
                                      next_release=(upcoming[0], next_text) if upcoming else None),
                    width="stretch")
-        st.caption(pe_summary_text(pe_summary(trailing_pe), forward_pe))
-        st.caption(peg_summary_text(peg, forward_pe, next_year_eps_growth(ticker), peg_gaps))
-        st.caption(
+        caption(pe_summary_text(pe_summary(trailing_pe), forward_pe))
+        caption(peg_summary_text(peg, forward_pe, next_year_eps_growth(ticker), peg_gaps))
+        caption(
             "YoY change: the price daily, revenue and EPS by quarter, left empty when the year-ago value is zero or "
             "negative. Revenue is in billions of the reporting currency. EPS is Yahoo's reported (adjusted) EPS per "
             "share, on the quarter it reports rather than the announcement date. The top panel shows daily candles "
@@ -4614,7 +4645,7 @@ def render_fundamentals(ticker, years=VALUATION_HISTORY_YEARS, log_price=False, 
             "is the next one."
         )
     else:
-        st.caption("No quarterly revenue was available for this company.")
+        caption("No quarterly revenue was available for this company.")
     forward_pe = forward["Forward_PE"] if forward is not None and not forward.empty else None
     render_earnings_signals(ticker, with_valuation_changes(reactions, valuation["Trailing_PE"], forward_pe),
                             valuation, forward_pe, history_start, log_price)
@@ -4625,12 +4656,12 @@ def render_earnings_signals(ticker, releases, valuation, forward_pe, start, log_
 
     st.markdown(f"**{ticker} earnings releases: surprise and P/E change**")
     if releases.empty:
-        st.caption("No earnings release dates were available (Yahoo may be rate limiting; foreign filers have no "
+        caption("No earnings release dates were available (Yahoo may be rate limiting; foreign filers have no "
                    "SEC 8-K to fall back on). Try again in a few minutes.")
         return
     summary = reaction_summary(releases, count)
     if summary:
-        st.caption(summary)
+        caption(summary)
     # The release before the window is kept for the first change, then dropped from the chart.
     start = pd.Timestamp(start)
     shown = releases[releases["Release"] >= start]
@@ -4641,7 +4672,7 @@ def render_earnings_signals(ticker, releases, valuation, forward_pe, start, log_
         pe_change=change_since_release(valuation["Trailing_PE"], releases).loc[start:],
         forward_change=change_since_release(forward_pe, releases).loc[start:] if forward_pe is not None else None,
         log_price=log_price, height=600 if MOBILE else None), width="stretch")
-    st.caption(
+    caption(
         "Dashed lines mark each earnings release, on the first session that could react (the next day for a release "
         "after the close). Top: the daily close, with a dot at each release (green = EPS beat the analysts' average "
         "estimate, red = missed; a bigger dot is a bigger surprise). Bottom, daily: the last release's EPS surprise %, "
@@ -4671,7 +4702,7 @@ def render_earnings_table(reactions, count=8):
         "P/E chg %": st.column_config.NumberColumn(format="%+.1f"),
         "Fwd P/E chg %": st.column_config.NumberColumn(format="%+.1f"),
     })
-    st.caption(
+    caption(
         "Dates and EPS are Yahoo's (reported EPS is adjusted, as companies headline it); a release Yahoo is "
         "missing comes from the company's SEC 8-K filing, which has the time but no EPS. The price moves run from "
         "the close before the first session that could react: the next day for a release after the close, the "
@@ -4696,9 +4727,9 @@ def render_what_happened_next(ticker, years, frequency, look_ahead, lookback_yea
         benchmark = load_total_return(NEXT_BENCHMARK, load_start, end)
     obs = observations(valuation, total_return, benchmark, frequency, look_ahead, lookback_years, start=start)
     if obs.empty or not np.isfinite(obs["percentile"].iloc[-1]):
-        st.caption(f"Not enough trailing P/E history for a {lookback_years}-year comparison of {ticker}.")
+        caption(f"Not enough trailing P/E history for a {lookback_years}-year comparison of {ticker}.")
         return
-    st.caption(today_text(obs, lookback_years))
+    caption(today_text(obs, lookback_years))
     table = summary_table(obs, look_ahead, band).rename(columns=lambda c: c.replace("benchmark", NEXT_BENCHMARK))
     st.dataframe(table, hide_index=True, width="stretch", column_config={
         column: st.column_config.NumberColumn(format="%+.1f") for column in table.columns if column.endswith(("%", "pts"))
@@ -4715,7 +4746,7 @@ def render_what_happened_next(ticker, years, frequency, look_ahead, lookback_yea
                               height=420 if MOBILE else None), width="stretch")
     show_chart(walkthrough_figure(valuation, total_return, benchmark, obs, example, ticker, look_ahead, NEXT_BENCHMARK,
                                   lookback_years, height=900 if MOBILE else None), width="stretch")
-    st.caption(
+    caption(
         f"Each dot is one check date. x: the share of trading days in the {lookback_years} years before it with a lower "
         "trailing P/E, using only EPS reported by then. y: the return with dividends over the next "
         f"{look_ahead}, minus {NEXT_BENCHMARK}'s, in percentage points. Checks close together share most of their "
@@ -4746,7 +4777,7 @@ def render_stock_fundamentals():
                                           value=DEFAULT_LOOKBACK_YEARS, key="next_lookback")
         band = slider_with_input("Similar to today = P/E percentile within", 5, 25, DEFAULT_BAND, step=5,
                                  key="next_band")
-    st.caption(
+    caption(
         "Is the price following the business? The top panel compares the year-over-year change in revenue and EPS "
         "with the price's own change; below it are revenue, EPS and the valuation those results imply."
     )
@@ -4943,7 +4974,7 @@ def show_model_equations(block):
     for equation in MODEL_EQUATIONS.get(block, []):
         st.latex(r"\small " + equation)
     if block in MODEL_SYMBOLS:
-        st.caption(MODEL_SYMBOLS[block])
+        caption(MODEL_SYMBOLS[block])
 
 
 FORWARD_TABLES_BOX = None  # set by model_settings: where the Forward tables go once the model has run
@@ -4999,7 +5030,7 @@ def render_case_table(result):
         log_model_change([f"{name}: {value:g}" for name, value in updates.items()], st.session_state.get("model_last_price"))
         bump_forward_version()
         st.rerun()
-    st.caption("Each case grows the clean EPS by its growth and scales it by its margin over the current one. Your "
+    caption("Each case grows the clean EPS by its growth and scales it by its margin over the current one. Your "
                "Forward values apply from the latest release; earlier quarters use the auto rule.")
 
 
@@ -5028,7 +5059,7 @@ def render_pe_table(result):
         log_model_change([f"{name}: {value:g}" for name, value in updates.items()], st.session_state.get("model_last_price"))
         bump_forward_version()
         st.rerun()
-    st.caption("Growth, half-life and risk premium are what the fundamental P/E rests on; your forward guesses "
+    caption("Growth, half-life and risk premium are what the fundamental P/E rests on; your forward guesses "
                "replace the history from the latest release. The market premium is kept apart: a % on the P/E for "
                "what no fundamental explains (brand, scarcity, a story). Current shows how much the market pays "
                "today; Forward is what you choose to accept (0 = none).")
@@ -5038,7 +5069,7 @@ def render_forward_items(result):
     st.markdown("**Risk and product items** · Triage gate, Item router")
     table = model_register()
     if table.empty:
-        st.caption("No items yet: add risks and products in the register under the chart.")
+        caption("No items yet: add risks and products in the register under the chart.")
         return
     implied = market_implied_probabilities(result)
     drawn = pd.DataFrame({
@@ -5076,7 +5107,7 @@ def render_forward_items(result):
         log_model_change(register_changes(table, after) or ["Register edited"], st.session_state.get("model_last_price"))
         store_model_register(after)
         st.rerun()
-    st.caption("An event item's EPS effect is worked out in each case at its own probability (Forward plus the "
+    caption("An event item's EPS effect is worked out in each case at its own probability (Forward plus the "
                "adjustment); its P/E effect is weighted over the cases. Add, remove or describe items in the register "
                "under the chart.")
 
@@ -5117,7 +5148,7 @@ def model_settings():
         buttons[1].button("Reset parameters and register", on_click=apply_model_preset, key="model_reset_btn",
                           help="Back to the ticker's preset, or to the defaults when it has none.")
     with settings_panel("Forward assumptions"):
-        st.caption("Everything the model assumes about the future, in one place. Beside each block of the diagram, "
+        caption("Everything the model assumes about the future, in one place. Beside each block of the diagram, "
                    "'model' is the last quarter's results at today's rate without these, and 'risk-adj' is with them; the "
                    "Model vs risk-adjusted table sums it up.")
         st.markdown("**Policy rate** · Rate model")
@@ -5139,7 +5170,7 @@ def model_settings():
                                            "Share of reported EPS that is not real earnings to you.")
         haircut_for, haircut_source = st.session_state.get("model_haircut_source", (None, ""))
         if haircut_for == ticker and haircut_source:
-            st.caption(f"Filled in from {haircut_source}; edit freely.")
+            caption(f"Filled in from {haircut_source}; edit freely.")
         params["manual_eps"] = number("manual_eps", "Typed-in trailing EPS (0 = reported)", 0, 1e6, 0.01,
                                       "Per share, in the currency of the price. Use it when Yahoo has no reported EPS "
                                       "or reports it in another currency; the model then holds it flat.")
@@ -5175,7 +5206,7 @@ def model_settings():
                      "against the same quarter a year ago. 4 quarters: the last 4 against the 4 before, smoother but "
                      "2-3 quarters later. On 132 stocks' past releases (2016-2025) the latest quarter forecast the EPS a "
                      "year later better: median error 16.8% vs 17.4%, better in 9 of 10 years.")
-            st.caption("The build-up grows revenue, so its base growth is the auto rule on total revenue growth (or "
+            caption("The build-up grows revenue, so its base growth is the auto rule on total revenue growth (or "
                        "your forward growth); analysts' EPS growth does not apply to it.")
         params["base_eps_source"] = st.radio(
             "Base case EPS (latest quarter)", ["Analysts", "Own rule"], key=model_param_key("base_eps_source"),
@@ -5190,7 +5221,7 @@ def model_settings():
                 help="Base growth on the latest release = this share x analysts' growth + the rest x the EPS trend "
                      "rule that every earlier release uses. 1 = analysts only (a big jump at the latest release when "
                      "they expect much more than the past trend); 0 = the rule only.")
-        st.caption("Your forward growth and margin and the bull/bear adjustments are under Forward assumptions. "
+        caption("Your forward growth and margin and the bull/bear adjustments are under Forward assumptions. "
                    "The auto rule below sets the forward values on every earlier quarter, and on the latest one "
                    "when you leave Forward blank.")
         params["case_spread"] = st.radio(
@@ -5204,7 +5235,7 @@ def model_settings():
             params["spread_own_share"] = number("spread_own_share", "w: share of the company's own EPS volatility", 0, 1, 0.05)
             params["spread_typical"] = st.number_input("Typical EPS volatility", min_value=0.0, max_value=2.0, step=0.005,
                                                        format="%.3f", key=model_param_key("spread_typical"))
-            st.caption("Defaults from a forward test on 60 US stocks: set on 2010-2018 results, they scored better than "
+            caption("Defaults from a forward test on 60 US stocks: set on 2010-2018 results, they scored better than "
                        "the fixed gaps in every year 2019-2025 (outcomes 4 quarters later). The bull/bear adjustments "
                        "in the Forward table are not used in this mode.")
         params["past_base"] = st.radio(
@@ -5240,7 +5271,7 @@ def model_settings():
         for name in MODEL_SCENARIOS:
             key = f"weight_{name.lower()}"
             params[key] = number(key, f"{name} weight", 0, 100, 5)
-        st.caption("Weights are rescaled to add up to 100%.")
+        caption("Weights are rescaled to add up to 100%.")
     with settings_panel("Rate model", expanded=False):
         show_model_equations("rate_model")
         params["yield_source"] = st.radio(
@@ -5249,7 +5280,7 @@ def model_settings():
             help="Market: the actual N-year Treasury yield (FRED), as analysts and DCF tools use; a forward policy rate "
                  "moves it by the model's weight. Policy model: the yield built from the Fed funds rate, the neutral "
                  "rate and the term premium below.")
-        st.caption("The forward policy rate is under Forward assumptions.")
+        caption("The forward policy rate is under Forward assumptions.")
         params["yield_years"] = st.select_slider("Yield maturity N (years)", YIELD_MATURITIES,
                                                  key=model_param_key("yield_years"),
                                                  help="The yield the stock is valued against; 10 is the usual choice.")
@@ -5356,13 +5387,13 @@ def model_settings():
                                                     "rate to fade. Longer: the growth lasts and is worth more.")
             params["gm_low"] = number("gm_low", "Low gross margin %", 0, 100, 5)
             params["gm_high"] = number("gm_high", "High gross margin %", 0, 100, 5)
-            st.caption("The growth above the terminal rate fades, halving every half-life; the higher the gross "
+            caption("The growth above the terminal rate fades, halving every half-life; the higher the gross "
                        "margin, the longer the half-life (pricing power). Examples at a 4.3% yield and a 60%+ gross "
                        "margin: 8% growth ≈ 19x, 30% ≈ 28x, 100% ≈ 71x, 200% ≈ 177x, 300% ≈ 340x; at an 18% gross "
                        "margin 100% growth ≈ 21x.")
         params["pe_floor"] = number("pe_floor", "P/E floor", 1, 100, 1)
         params["pe_cap"] = number("pe_cap", "P/E cap", 1, 1000, 10)
-        st.caption("Forward P/E history (Forward basis): before the latest report, the forward EPS is the trailing "
+        caption("Forward P/E history (Forward basis): before the latest report, the forward EPS is the trailing "
                    "EPS grown by a share of its past year's growth, within a floor and cap, so the past P/E does not "
                    "know the EPS reported later. The data note under the title compares the rule with today's "
                    "analyst estimates.")
@@ -5621,7 +5652,7 @@ def render_peer_pe(result):
     chart["Median used (anchor)"] = result["daily"]["peer_anchor"]
     st.line_chart(chart, height=260)
     latest = peers.iloc[-1]
-    st.caption(f"Each peer's P/E as the model sees it (shown up to {cap * 1.2:g}). A P/E above the cap "
+    caption(f"Each peer's P/E as the model sees it (shown up to {cap * 1.2:g}). A P/E above the cap "
                f"({cap:g}) rests on earnings near zero and sits out the median that day, like a loss. Today: "
                + ", ".join(f"{name} {value:.1f}x" if np.isfinite(value) else f"{name} n/a" for name, value in latest.items())
                + ".")
@@ -5634,7 +5665,7 @@ def render_model_inspector(result, block):
     values = latest_values(result)
     rate = "each earnings release" if spec["rate"] == "quarterly" else "each close"
     st.markdown(f"**{spec['title']}** · runs {rate}")
-    st.caption(MODEL_BLOCK_NOTES[block])
+    caption(MODEL_BLOCK_NOTES[block])
     show_model_equations(block)
     worked = worked_equations(result, block)
     if worked:
@@ -5650,25 +5681,25 @@ def render_model_inspector(result, block):
     with columns[0]:
         st.markdown("Parameters")
         if table.empty:
-            st.caption("This block has no parameters: it is logic only.")
+            caption("This block has no parameters: it is logic only.")
         else:
             st.dataframe(table, hide_index=True, width="stretch",
                          column_config={"Value": st.column_config.NumberColumn(format="%.2f")})
     with columns[1]:
         st.markdown("Signals, latest value")
         if signals.empty:
-            st.caption("No signals.")
+            caption("No signals.")
         else:
             st.dataframe(signals, hide_index=True, width="stretch")
     fig = block_signals_figure(result, block, mobile=MOBILE)
     if fig is not None:
         show_chart(fig, width="stretch")
-        st.caption("Inputs in the upper panels, outputs in the lower ones. A stepped line is a quarterly signal, "
+        caption("Inputs in the upper panels, outputs in the lower ones. A stepped line is a quarterly signal, "
                    "held between updates; a smooth line is recomputed every day.")
     if block == "multiple_builder":
         render_peer_pe(result)
     if block == "item_tracker":
-        st.caption("The register itself, the stories and the parked items are under 'Risk and product register' below.")
+        caption("The register itself, the stories and the parked items are under 'Risk and product register' below.")
 
 
 def render_market_check(result):
@@ -5677,11 +5708,11 @@ def render_market_check(result):
     st.markdown("**Market check: what the price implies**")
     dials = implied_dials(result)
     if dials.empty:
-        st.caption("No risk-adjusted fair value yet, so there is nothing to compare with the close.")
+        caption("No risk-adjusted fair value yet, so there is nothing to compare with the close.")
         return
     values = latest_values(result)
     above = values["model_price"] > values["close"]
-    st.caption(
+    caption(
         f"The risk-adjusted fair value is {abs(values['residual_pct']):.0f}% {'above' if above else 'below'} the close. Each row "
         "holds everything else as it is and finds the value of that one dial that would make the risk-adjusted fair value equal "
         "the close. 'Plausible' means the needed value is inside the range such a dial normally takes. Dials that no "
@@ -5697,19 +5728,19 @@ def render_market_check(result):
         st.dataframe(matched, hide_index=True, width="stretch", column_config={
             column: st.column_config.NumberColumn(format="%.1f") for column in ["Current", "Needed", "Change"]})
     if not unmatched.empty:
-        st.caption("No value of these dials closes the gap on its own: "
+        caption("No value of these dials closes the gap on its own: "
                    + "; ".join(f"{row['Dial']} ({row['Read'][0].lower() + row['Read'][1:]})"
                                for row in unmatched.to_dict("records")) + ".")
     implied, applied = values.get("implied_premium_pct", np.nan), values.get("premium_pct", 0.0)
     if np.isfinite(implied):
-        st.caption(f"Market premium: before any premium of yours, the close is {implied:+.0f}% from the model. "
+        caption(f"Market premium: before any premium of yours, the close is {implied:+.0f}% from the model. "
                    + (f"You accept {applied:+.0f}% (Forward assumptions, P/E table). " if applied else
                       "You accept none (Forward assumptions, P/E table). ")
                    + "That premium is what the market pays for what the fundamentals and your forward guesses "
                      "do not explain; keep it apart rather than stretching growth to fit it.")
     steps = sensitivities(result)
     if steps:
-        st.caption("One step of each main dial moves the risk-adjusted fair value by: "
+        caption("One step of each main dial moves the risk-adjusted fair value by: "
                    + "; ".join(f"{name} {value:+,.2f}" for name, value in steps.items() if np.isfinite(value))
                    + ". Use the table to decide which assumption to look at again, not to fit the model to the "
                      "price: a model tuned until the gap is zero can only ever say the stock is fairly priced.")
@@ -5721,11 +5752,11 @@ def render_premium_model(result, ticker):
 
     st.markdown(f"**Market premium model** · calibrated on {ticker}'s history")
     if result["params"]["anchor_source"] != "Fundamentals":
-        st.caption("Needs the fundamental P/E: set the outside view to Fundamentals in the Multiple builder.")
+        caption("Needs the fundamental P/E: set the outside view to Fundamentals in the Multiple builder.")
         return
     calibration = calibrate(result)
     if not calibration:
-        st.caption("Not enough history with reported EPS and revenue (about 2.5 years of month-ends with a "
+        caption("Not enough history with reported EPS and revenue (about 2.5 years of month-ends with a "
                    "positive trailing EPS) to calibrate the premium.")
         return
     today, quality, record = calibration["today"], calibration["quality"], calibration["record"]
@@ -5743,7 +5774,7 @@ def render_premium_model(result, ticker):
         value = today[key]
         column.metric(label, f"{value:,.2f}" if np.isfinite(value) else "n/a",
                       f"{(value / today['close'] - 1) * 100:+.1f}%" if np.isfinite(value) else None)
-    st.caption(
+    caption(
         f"Base: today's close grown by a quarter of the {today['growth']:.1f}% yearly growth; the premium is assumed "
         "to stay where it is (in a check on 39 large US stocks it did not drift back within a quarter, and forecasts "
         "that assumed it would were worse than 'no change'). Bear and bull: the 20th and 80th percentile of this "
@@ -5751,7 +5782,7 @@ def render_premium_model(result, ticker):
         f"{quality['price_error_pct']:.1f}% against {quality['naive_error_pct']:.1f}% for 'no change'; direction "
         f"right {quality['direction_hit']:.0%}; the band, set each month from errors already known then, held "
         f"{quality['band_coverage']:.0%} of {quality['band_months']} outcomes (60% if it is honest).")
-    st.caption(
+    caption(
         "Valuation: today's premium against the one the fundamentals explain (revenue growth, its change of pace, the "
         f"gross-margin trend, the net margin, EPS growth; explained to within a median {quality['premium_error_pct']:.0f}% "
         "walk-forward). Across 39 large US stocks (2016-2026) the gap said nothing about the next quarter or year; over "
@@ -5760,14 +5791,14 @@ def render_premium_model(result, ticker):
     show_chart(premium_figure(calibration, ticker, mobile=MOBILE), width="stretch")
     with st.expander(f"Has rich or cheap worked for {ticker}?"):
         if record.empty:
-            st.caption("Too little history to tell.")
+            caption("Too little history to tell.")
         else:
             st.dataframe(record, hide_index=True, width="stretch", column_config={
                 "Cheapness vs return (corr)": st.column_config.NumberColumn(format="%+.2f"),
                 "Cheapest fifth %": st.column_config.NumberColumn(format="%+.1f"),
                 "Richest fifth %": st.column_config.NumberColumn(format="%+.1f"),
                 "All months %": st.column_config.NumberColumn(format="%+.1f")})
-            st.caption("For each horizon: how the cheapness (market premium below the explained one) went with the "
+            caption("For each horizon: how the cheapness (market premium below the explained one) went with the "
                        "return that followed, and the average return after the cheapest and the richest fifth of "
                        "month-ends. A positive correlation and cheap beating rich mean the signal has worked here; "
                        "overlapping months make the numbers look surer than they are.")
@@ -5776,7 +5807,7 @@ def render_premium_model(result, ticker):
             st.dataframe(calibration["coefficients"], hide_index=True, width="stretch",
                          column_config={"Today": st.column_config.NumberColumn(format="%.1f"),
                                         "Effect of +1 st. dev. on premium %": st.column_config.NumberColumn(format="%+.1f")})
-            st.caption("A ridge regression on the stock's own history, refitted with all months. Effects are per "
+            caption("A ridge regression on the stock's own history, refitted with all months. Effects are per "
                        "standard deviation of each feature; features that never moved are left out.")
 
 
@@ -5800,7 +5831,7 @@ def render_model_check(result, inputs, rerun_with):
         if not checks.empty:
             st.dataframe(checks, hide_index=True, width="stretch")
         if proposed.empty:
-            st.caption("No suggestions: the settings already match what the data points to.")
+            caption("No suggestions: the settings already match what the data points to.")
             return
         st.markdown("**Suggestions** (from the stock's own data, never from its price)")
         st.dataframe(proposed[["Label", "Why"]], hide_index=True, width="stretch")
@@ -5828,7 +5859,7 @@ def render_model_check(result, inputs, rerun_with):
                               for row in proposed.to_dict("records")], st.session_state.get("model_last_price"))
             bump_forward_version()
             st.rerun()
-        st.caption("Rules apply to every quarter, because they use only what was known at the time; forward guesses "
+        caption("Rules apply to every quarter, because they use only what was known at the time; forward guesses "
                    "apply from the latest release. Starting points, not answers: the market price is kept out on "
                    "purpose, so whatever gap is left shows up as the market premium.")
 
@@ -5843,7 +5874,7 @@ def render_now_and_forward(result):
     numbers = [column for column in table.columns if column != "Step"]
     st.dataframe(table, hide_index=True, width="stretch",
                  column_config={column: st.column_config.NumberColumn(format="%.2f") for column in numbers})
-    st.caption("Read left to right, one change at a time. Model: the last four quarters' clean EPS with no growth or margin "
+    caption("Read left to right, one change at a time. Model: the last four quarters' clean EPS with no growth or margin "
                "change, no register items, at today's policy rate. +Growth: the forward EPS (next four quarters from the growth "
                "and margin cases and their weights, plus register EPS items) swapped in; rates and P/E stay the model's. "
                "Risk-adjusted: the risk changes applied on top (forward rate and yield, risk premium, register P/E points, "
@@ -5853,12 +5884,121 @@ def render_now_and_forward(result):
         st.markdown("\n".join(f"- {line}" for line in lines))
 
 
+def street_view_inputs(result, inputs, ticker):
+    """(eps quarters, revenue quarters, model inputs, analyst inputs, note) for the model vs analysts table."""
+
+    quarters = inputs.quarters
+    eps_past = quarters["EPS"].dropna() if "EPS" in quarters else pd.Series(dtype=float)
+    revenue_past = quarters["Revenue"].dropna() if "Revenue" in quarters else pd.Series(dtype=float)
+    values = latest_values(result)
+    required = values.get("model_yield", np.nan) + values.get("pe_erp", np.nan)
+    model = {"expected_eps": values.get("held_eps", np.nan), "fair_value": values.get("model_price", np.nan),
+             "required_return": required, "revenue_growth": values.get("growth_base", np.nan)}
+    source, scale, note = ticker, 1.0, ""
+    estimates = load_earnings_estimates(ticker)
+    targets = load_price_targets(ticker)
+    adr_scale = np.nan
+    if ticker in ADR_HOME_LISTINGS:
+        # ADR close / home close = home shares per ADR x exchange rate: turns a home figure per share into one per ADR.
+        home = ADR_HOME_LISTINGS[ticker][0]
+        end = pd.Timestamp(date.today())
+        home_close = load_data(home, (end - pd.Timedelta(days=30)).strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"), "Daily")
+        both = pd.concat([inputs.close.rename("adr"), home_close["Close"].rename("home")] if "Close" in home_close
+                         else [inputs.close.rename("adr")], axis=1, join="inner").dropna()
+        if "home" in both and len(both):
+            adr_scale = float(both["adr"].iloc[-1] / both["home"].iloc[-1])
+        if np.isfinite(adr_scale) and (estimates.empty or "avg" not in estimates or estimates["avg"].isna().all()
+                                       or not targets):
+            # Yahoo keeps the analysts under the home listing: per home share in its currency.
+            source, scale = home, adr_scale
+            estimates, targets = load_earnings_estimates(home), load_price_targets(home)
+            note = f" Analysts' EPS and price targets are {home}'s, converted per ADR at today's prices (x{scale:.3f})."
+    fiscal_year_end = load_fundamental_snapshot(source).get("nextFiscalYearEnd")
+    fiscal_year_end = pd.to_datetime(fiscal_year_end, unit="s") if fiscal_year_end else None
+    revenue_estimates = load_revenue_estimates(ticker)
+    if revenue_estimates.empty and source != ticker:
+        revenue_estimates = load_revenue_estimates(source)
+    analysts = {"eps": analyst_quarters(estimates, eps_past, fiscal_year_end, scale),
+                "revenue": analyst_quarters(revenue_estimates, revenue_past, fiscal_year_end),
+                "target_mean": float(targets["mean"]) * scale if targets.get("mean") else np.nan,
+                "target_low": float(targets["low"]) * scale if targets.get("low") else np.nan,
+                "target_high": float(targets["high"]) * scale if targets.get("high") else np.nan}
+    counts = estimates["numberOfAnalysts"] if "numberOfAnalysts" in estimates else pd.Series(dtype=float)
+    analysts["count"] = int(counts.max()) if len(counts) and counts.notna().any() else None
+    # Net profit = EPS x shares in the revenue's currency (an ADR's EPS is per ADR in US$; its results are the home's).
+    shares = quarters["Shares"].dropna() if "Shares" in quarters else pd.Series(dtype=float)
+    net_income = quarters["Net_Income"].dropna() if "Net_Income" in quarters else pd.Series(dtype=float)
+    units = 1 / adr_scale if np.isfinite(adr_scale) else 1.0
+    if not len(shares) and len(net_income) >= 4 and len(eps_past) >= 4 and eps_past.tail(4).sum() > 0:
+        # No share count (e.g. a home listing's results): the shares the reported profit and EPS imply.
+        shares = pd.Series([net_income.tail(4).sum() / (eps_past.tail(4).sum() * units)])
+    profit = {"shares": float(shares.iloc[-1]) if len(shares) else np.nan,
+              "eps_to_revenue_units": units, "net_income": list(net_income),
+              "gross_profit": list(quarters["Gross_Profit"].dropna()) if "Gross_Profit" in quarters else []}
+    return list(eps_past), list(revenue_past), model, analysts, note, profit
+
+
+def render_street_view(result, inputs, ticker):
+    """The model's and the analysts' EPS, revenue, P/E and price at 3, 6 and 12 months, side by side."""
+
+    eps_past, revenue_past, model, analysts, note, profit = street_view_inputs(result, inputs, ticker)
+    close = latest_values(result).get("close", np.nan)
+    table = street_view(close, eps_past, revenue_past, model, analysts, profit)
+    st.markdown("**Model vs analysts: 3, 6 and 12 months**")
+    for source, title in [("Analysts", "Analysts (Yahoo consensus)"), ("Model", "Model")]:
+        shown = source_view(table, source)
+        if not shown.drop(columns=["Metric", "Last"]).notna().any(axis=None):
+            continue  # nothing from this source at all (e.g. Yahoo gave no estimates): the note below says so
+        # Every row stays, with "-" where there is no figure, so the tables always read the same.
+        st.markdown(title)
+        # As text: "-" where there is no figure, ▲ / ▼ against Last; colour by where the value comes from.
+        colors = source_styles(shown, source)
+        marks = direction_marks(shown)
+        text = shown.copy()
+        for column in text.columns.drop("Metric"):
+            text[column] = [f"{value:,.2f} {mark}".strip() if pd.notna(value) else MISSING
+                            for value, mark in zip(shown[column], marks[column])]
+        st.dataframe(text.style.apply(lambda _, colors=colors: colors, axis=None), hide_index=True, width="stretch",
+                     column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True),
+                                    **{column: st.column_config.TextColumn(column, alignment="right")
+                                       for column in text.columns.drop("Metric")}})
+    if not (analysts["eps"] or analysts["revenue"] or np.isfinite(analysts["target_mean"])):
+        caption(f"Yahoo returned no analyst estimates or price targets for {ticker} just now, so only the model is "
+                   "shown. Reload the page later to try again.")
+    lines = gap_lines(table, "12 months")
+    if lines:
+        st.markdown("\n".join(f"- {line}" for line in lines))
+    target_range = (f" Analysts' 12-month targets range {analysts['target_low']:,.2f} to {analysts['target_high']:,.2f}."
+                    if np.isfinite(analysts.get("target_low", np.nan)) and np.isfinite(analysts.get("target_high", np.nan))
+                    else "")
+    count = f" ({analysts['count']} analysts at most)" if analysts.get("count") else ""
+    caption(
+        "Brown: from the company's reports. Grey: analysts' estimates (Yahoo). Default colour: the model, the market "
+        "price, and what this app works out (the analysts' 3 and 6 month price and the P/E on it). '-': no figure. "
+        "▲ / ▼: above or below Last. 4Q: the last four quarters; quarter: the latest quarter reported. A horizon "
+        "counts reported quarters: 3 months is after the next report, 6 after two, 12 after four; 4Q is what the "
+        "trailing figure will be then. Analysts: Yahoo's "
+        f"consensus mean{count}, for the current and next quarter; the two after come from the fiscal-year "
+        "estimates. Their price targets are 12-month targets, so 3 and 6 months are a straight line from today's "
+        "close. Model: each coming quarter is the same quarter a year earlier times the model's yearly change, so "
+        "EPS at 12 months is the model's expected EPS and revenue grows at its base growth"
+        + (f" ({model['revenue_growth']:+.1f}%)" if np.isfinite(model.get("revenue_growth", np.nan)) else "")
+        + ". Its price is today's risk-adjusted fair value grown at its required return (yield + risk premium"
+        + (f", {model['required_return']:.1f}% a year" if np.isfinite(model.get("required_return", np.nan)) else "")
+        + "; dividends are ignored, so it runs a little high for a payer). P/E = price / the last four quarters' EPS at that point. Net profit = EPS x the latest diluted shares (analysts "
+        "give EPS, not profit), so it is on the adjusted EPS basis; net margin = net profit / revenue. Gross margin is "
+        "the reported last four quarters only: Yahoo has no analyst forecast of it and the model forecasts the net "
+        "margin. The model's EPS is after "
+        "its earnings-quality haircut, the analysts' is their adjusted EPS." + target_range + note
+        + " Not investment advice.")
+
+
 def render_rate_cases(result):
     """The risk-adjusted fair value in a few policy rate cases and their probability-weighted expected value."""
 
     st.markdown("**Rate cases: expected value**")
     if not has_rates(result):
-        st.caption("No policy rate loaded, so there are no rate cases.")
+        caption("No policy rate loaded, so there are no rate cases.")
         return
     today = float(result["daily"]["policy_rate"].iloc[-1])
     stored = st.session_state.get("model_rate_cases")
@@ -5866,7 +6006,7 @@ def render_rate_cases(result):
         # New cases around today's rate whenever the actual rate moves.
         stored = {"base": round(today, 2), "table": default_rate_cases(round(today, 2)), "version": 0}
         st.session_state["model_rate_cases"] = stored
-    st.caption(
+    caption(
         f"Today's policy rate is {today:.2f}%. Each row reruns the rate model and the multiple builder with that "
         "rate on the last day, everything else held. Use the market's odds for the next meeting (e.g. CME "
         "FedWatch) as probabilities; they are rescaled to add up to 100%. Only a rate that differs from what the "
@@ -5882,7 +6022,7 @@ def render_rate_cases(result):
     edited = pd.DataFrame(edited, columns=RATE_CASE_COLUMNS)
     table, expected = rate_cases(result, edited)
     if table.empty:
-        st.caption("No risk-adjusted fair value yet, so there is nothing to weigh.")
+        caption("No risk-adjusted fair value yet, so there is nothing to weigh.")
         return
     st.dataframe(table, hide_index=True, width="stretch", column_config={
         column: st.column_config.NumberColumn(format="%.2f")
@@ -5932,7 +6072,7 @@ def render_model_register(result, tracked, candidates, ticker):
     """The register editor, the items after the gate and router, the stories no item explains and the change log."""
 
     st.markdown("**Risk and product register**")
-    st.caption(
+    caption(
         "One row per risk or product. An **Event** that is **In horizon** changes earnings by probability x EPS "
         "impact; a **General** item, or anything **Beyond horizon**, changes the P/E by its points (times the "
         "probability for an event). Risks subtract, products add; type the sizes as positive numbers. Only rows with "
@@ -5975,18 +6115,18 @@ def render_model_register(result, tracked, candidates, ticker):
         st.dataframe(shown, hide_index=True, width="stretch")
         stale = shown.loc[shown["Stale"] != "", "Item"].tolist() if "Stale" in shown else []
         if stale:
-            st.caption("Not mentioned in the latest stories: " + "; ".join(stale) + ". Check whether these still "
+            caption("Not mentioned in the latest stories: " + "; ".join(stale) + ". Check whether these still "
                        "apply before removing them: companies often stop talking about a risk before it has gone.")
 
     st.markdown("Stories no item explains")
     if candidates.empty:
-        st.caption("No story with a clear positive or negative tone is left unexplained by the register's keywords "
+        caption("No story with a clear positive or negative tone is left unexplained by the register's keywords "
                    "(or Yahoo returned no stories).")
     else:
         view = candidates.copy()
         view["published"] = pd.to_datetime(view["published"]).dt.strftime("%d %b %H:%M")
         st.dataframe(view[["published", "tone", "title", "publisher"]], hide_index=True, width="stretch")
-        st.caption("Possible new risks or products. The match is on keywords in Yahoo's latest headlines for the "
+        caption("Possible new risks or products. The match is on keywords in Yahoo's latest headlines for the "
                    "ticker, so it finds mentions, not meaning. Parking one adds a row to the register with no effect "
                    "on the price until you size it and mark it Modelled.")
         titles = list(candidates["title"])
@@ -6000,7 +6140,7 @@ def render_model_register(result, tracked, candidates, ticker):
     log = pd.DataFrame(st.session_state.get("model_log", []))
     with st.expander(f"Change log ({len(log)})"):
         if log.empty:
-            st.caption("Changes to the register are listed here with the risk-adjusted fair value before and after.")
+            caption("Changes to the register are listed here with the risk-adjusted fair value before and after.")
         else:
             st.dataframe(log.iloc[::-1], hide_index=True, width="stretch", column_config={
                 column: st.column_config.NumberColumn(format="%.2f")
@@ -6014,7 +6154,7 @@ def render_surprise_log(result):
     if table.empty:
         return
     with st.expander("Surprise log: reported vs what the model expected", expanded=False):
-        st.caption("Growth surprise: the revenue growth reported (latest quarter vs a year ago) minus the base growth "
+        caption("Growth surprise: the revenue growth reported (latest quarter vs a year ago) minus the base growth "
                    "the model expected at the release before. EPS a year on: the EPS reported now against the base "
                    "EPS the model forecast four releases ago. Large or repeated surprises in one direction mean the "
                    "business is moving faster or slower than the rule assumes: worth a forward growth of your own or a "
@@ -6031,7 +6171,7 @@ def render_guidance_table(result):
         return
     with st.expander("Company guidance read from filings", expanded=False):
         if guided is None or guided.empty:
-            st.caption("No revenue guidance found in this company's 8-K press releases (companies that guide only on "
+            caption("No revenue guidance found in this company's 8-K press releases (companies that guide only on "
                        "the call, or file on 6-K, give none). The model holds the last reported quarter.")
             return
         table = guided.reset_index().rename(columns={"date": "Date", "period": "Period", "metric": "Figure",
@@ -6045,7 +6185,7 @@ def render_guidance_table(result):
                                                                  "Sentence"]],
                      hide_index=True, width="stretch",
                      column_config={"Growth used %": st.column_config.NumberColumn(format="%.1f")})
-        st.caption("Read by rules from the press release text, so a figure can be misread: check the sentence. "
+        caption("Read by rules from the press release text, so a figure can be misread: check the sentence. "
                    "Amounts are compared with the reported revenue a year earlier; growth is per share.")
 
 
@@ -6065,7 +6205,7 @@ def render_valuation_model():
     """The block model of a share's fair price: diagram, signals between the blocks, parameters and market check."""
 
     ticker, years, peers, params = model_settings()
-    st.caption(
+    caption(
         "A block model of what a share is worth: results and prices go in, a price per share comes out. The upper "
         "blocks run on each earnings release, the lower ones on each close. Tap a block to see its parameters and "
         "the signals going in and out of it.")
@@ -6076,7 +6216,7 @@ def render_valuation_model():
     st.subheader(f"{ticker} · {name}" if name else ticker)
     preset = MODEL_PRESETS.get(ticker)
     if preset:
-        st.caption(preset["note"])
+        caption(preset["note"])
     with st.spinner("Loading results, prices and peers..."):
         inputs = load_model_inputs(ticker, years, peers if params["anchor_source"] == "Peers" else [],
                                    params["pe_lookback_years"], params["pe_basis"],
@@ -6107,7 +6247,7 @@ def render_valuation_model():
     result = rerun_with(params)
     values = latest_values(result)
     render_forward_tables(result)
-    st.caption(model_data_note(inputs.found, params) + (" " + rate_note if rate_note else "") + build_up_note(values, params))
+    caption(model_data_note(inputs.found, params) + (" " + rate_note if rate_note else "") + build_up_note(values, params))
 
     price = values.get("model_price", np.nan)
     # The change log's "after" price is the first risk-adjusted fair value computed after the change.
@@ -6147,6 +6287,7 @@ def render_valuation_model():
     tiles[4].metric("Risk-adjusted P/E", signal_text(values, "acceptable_pe"))
     render_premium_model(result, ticker)
     render_now_and_forward(result)
+    render_street_view(result, inputs, ticker)
     render_model_check(result, inputs, rerun_with)
 
     blocks = list(MODEL_BLOCKS)
@@ -6155,7 +6296,7 @@ def render_valuation_model():
     block = st.session_state["model_block"]
     show_chart(model_diagram(result, selected=block, mobile=MOBILE), width="stretch", key=model_graph_key(),
                on_select=focus_model_block, selection_mode="points", config={"displayModeBar": False})
-    st.caption("Each block shows its latest output and each wire the value it carries. The dashed wire carries the "
+    caption("Each block shows its latest output and each wire the value it carries. The dashed wire carries the "
                "parked items to the market check without touching the price. Hover a block for its inputs, outputs "
                "and parameters.")
     st.selectbox("Open a block", blocks, key="model_block", format_func=lambda key: MODEL_BLOCKS[key]["title"])
@@ -6163,7 +6304,7 @@ def render_valuation_model():
 
     st.markdown(f"**{ticker} risk-adjusted fair value against the close, last {years} years**")
     show_chart(model_price_figure(result, ticker, mobile=MOBILE), width="stretch")
-    st.caption(
+    caption(
         "Every day uses only the results released by then, and the P/E anchor of a day ends the day before. The "
         "parameters and the register are today's, applied to the whole history, so the past line shows what this "
         "model would have said, not what you would have assumed at the time; an item with a Since date starts on "
@@ -6178,7 +6319,7 @@ def render_valuation_model():
         + "An estimate from stated assumptions, not investment advice.")
     st.markdown(f"**{ticker} price against growth, gross margin and earnings**")
     show_chart(price_and_fundamentals_figure(result, ticker, mobile=MOBILE), width="stretch")
-    st.caption("Close, risk-adjusted fair value and model fair value with no growth next year (dashed) on the left axis; on the right, the revenue growth a year over the growth "
+    caption("Close, risk-adjusted fair value and model fair value with no growth next year (dashed) on the left axis; on the right, the revenue growth a year over the growth "
                "history and the gross margin that feed the fundamental P/E, the latest quarter's revenue growth against "
                "the same quarter a year earlier (red: the figure the market reacts to, so it turns 2-3 quarters before "
                "the averages; per share; against two years ago, as a yearly rate, when the year-ago quarter was a "
@@ -6207,7 +6348,7 @@ def quoted_next_earnings(symbol):
 def render_company_detail(chain, ticker, table, prices, index_prices):
     name, role = SUPPLY_COMPANIES[ticker]
     st.subheader(f"{ticker} · {name}")
-    st.caption(f"{table.at[ticker, 'Level']}. {role}")
+    caption(f"{table.at[ticker, 'Level']}. {role}")
     tiles = st.columns(4)
     close = table.at[ticker, "Close"]
     tiles[0].metric("Close", f"{close:.2f}" if pd.notna(close) else "n/a")
@@ -6230,7 +6371,7 @@ def render_company_detail(chain, ticker, table, prices, index_prices):
                                    for other, note in links)
                         if links else "_None in this chain._")
     if any(when is not None for when in reports.values()):
-        st.caption("\"Reports\" is the next earnings date Yahoo lists for each supplier and customer, so you can see "
+        caption("\"Reports\" is the next earnings date Yahoo lists for each supplier and customer, so you can see "
                    "who reports first in the chain.")
 
     if ticker in prices:
@@ -6265,7 +6406,7 @@ def render_supply_chain(index_prices):
     focus = st.session_state.get("supply_focus", NO_FOCUS)
     focus = None if focus == NO_FOCUS else focus
 
-    st.caption(
+    caption(
         f"**{chain}**: traced back from the end market, US-listed companies only. A line means the "
         "left company buys from the right one. Hover a company or a line for details, or tap a company to focus it. "
         "Links are curated from public reporting and show the main relationships, not every one."
@@ -6376,7 +6517,7 @@ def render_news_group(group, stories, limit, expanded, now, split_tone=False):
     with st.expander(label, expanded=expanded):
         counts = pd.Series([ticker for tickers in stories["tickers"] for ticker in tickers]).value_counts()
         if len(counts) > 1:
-            st.caption("Most covered: " + ", ".join(f"{ticker} ({count})" for ticker, count in counts.head(6).items()))
+            caption("Most covered: " + ", ".join(f"{ticker} ({count})" for ticker, count in counts.head(6).items()))
         if split_tone:
             parts = []
             for tone in NEWS_TONES:
@@ -6392,7 +6533,7 @@ def render_news_group(group, stories, limit, expanded, now, split_tone=False):
             hidden = max(0, len(stories) - limit)
         st.markdown(cards, unsafe_allow_html=True)
         if hidden:
-            st.caption(f"{hidden} older stories not shown. Raise **Stories per industry** in the settings, "
+            caption(f"{hidden} older stories not shown. Raise **Stories per industry** in the settings, "
                        "or narrow the list with **Search**.")
 
 
@@ -6447,7 +6588,7 @@ def render_news():
         grouped.pop(NEWS_MARKET_GROUP)
     total = len({story_id for part in grouped.values() for story_id in part["id"]})
     plural = {"Industry": "industries", "Sector": "sectors"}.get(group_by, "levels")
-    st.caption(
+    caption(
         f"Latest stories from Yahoo Finance for {len(tickers)} companies, filed under the {group_by.lower()} of each "
         f"company a story is about (a story about companies in two {plural} shows in both). "
         f"{total} stories in the last {period}. Green headlines read positive, red negative (from a finance word "
@@ -6654,7 +6795,7 @@ def render_stock_screener():
     }
 
     with settings_panel("Conditions"):
-        st.caption("A stock must meet every condition. Tap a cell to change it; tick ✕ to remove a row. "
+        caption("A stock must meet every condition. Tap a cell to change it; tick ✕ to remove a row. "
                    "\"Reads as\" shows how each row is read.")
         conditions = render_condition_editor(category_options)
     with settings_panel("More filters", expanded=False):
@@ -6676,7 +6817,7 @@ def render_stock_screener():
                                      key="screener_require_gates")
     ma_periods = tuple(dict.fromkeys([ma_fast, ma_mid, ma_slow]))
 
-    st.caption(
+    caption(
         "Scan an index's members for stocks that meet every condition. Each condition starts with a **signal group** "
         "(moving averages, price, valuation, growth, sector, analyst rating, earnings dates ...). Prices come from "
         "Yahoo Finance (cached for 6 hours); fundamentals are fetched only when a condition needs them."
@@ -6690,14 +6831,14 @@ def render_stock_screener():
         return
     missing = [ticker for ticker in tickers if ticker not in prices]
     if missing:
-        st.caption(f"No price data for {len(missing)} ticker(s): {', '.join(missing[:20])}{' ...' if len(missing) > 20 else ''}")
+        caption(f"No price data for {len(missing)} ticker(s): {', '.join(missing[:20])}{' ...' if len(missing) > 20 else ''}")
     if not prices:
         st.error("No price data was returned. Yahoo Finance may be rate-limiting; try again in a few minutes.")
         return
     if fundamentals_warning:
         st.warning(fundamentals_warning)
     elif fundamentals_note:
-        st.caption(fundamentals_note)
+        caption(fundamentals_note)
 
     screen_settings = dict(
         max_pct_from_high=float(max_from_high) if use_high else None,
@@ -6746,7 +6887,7 @@ def render_stock_screener():
     display_columns = list(dict.fromkeys(base_columns + group_columns + [f"Close vs SMA {p} %" for p in ma_periods] + [
         "% from 52w high", f"New 52w high in last {recent_days}d", "Volume / avg", "Return 1m %", "Return 3m %"]))
     display_columns = [column for column in display_columns if column in shown.columns]
-    st.caption("Tap a stock to see its daily chart right under it; tap it again to close the chart.")
+    caption("Tap a stock to see its daily chart right under it; tap it again to close the chart.")
     number_columns = [column for column in display_columns if pd.api.types.is_float_dtype(shown[column])]
     column_config = {column: st.column_config.NumberColumn(format="%.2f") for column in number_columns}
     column_config["Last 3 months"] = st.column_config.LineChartColumn("3 months", width="small", color="auto",
@@ -6934,7 +7075,7 @@ def strategy_settings(tab="Backtest"):
                                               key="volume_multiple")
             exit_ma = int(st.number_input("Sell when the close is below this SMA (bars)", min_value=5, max_value=400,
                                           value=200, step=10, key="breakout_exit_ma"))
-            st.caption(
+            caption(
                 f"Buy: the first close above the prior {breakout_lookback}-bar high. Signal Analysis also needs "
                 f"{volume_multiple:g}x average volume for a BUY (otherwise WATCH); the Backtest takes every breakout, "
                 f"since the volume filter did not improve results in testing. Sell / exit (Backtest): the first close "
@@ -6960,7 +7101,7 @@ def strategy_settings(tab="Backtest"):
                     help="Off: the stops only sell on a close at or below them. On: any day whose low reaches the "
                     "stop sells at the stop price, or at the open when the stock gaps below it, as a live stop "
                     "order at IBKR would.")
-            st.caption(
+            caption(
                 f"Buy: price trades above the prior {breakout_lookback}-day high (buy-stop at that level) and closes "
                 f"within {(1 - keep_fraction) * 100:.0f}% of the day's range from its high. Sell / exit: the first close "
                 "further below the high than that"
@@ -6995,7 +7136,7 @@ def strategy_settings(tab="Backtest"):
                                                key="macd_exit_on_ma_down")
             macd_cooldown = int(st.number_input("Days to wait after a sell before buying again", min_value=0,
                                                 max_value=20, value=1, step=1, key="macd_cooldown"))
-            st.caption(
+            caption(
                 f"Buy at the close when, on the same day, the MACD (12, 26, 9) histogram turns from negative to "
                 f"positive, the Bollinger Bands ({macd_ma}, {macd_bb_std:g}) are at least {macd_widen_pct:g}% wider than {macd_widen_days} "
                 f"day(s) before, and the close is above "
@@ -7016,7 +7157,7 @@ def strategy_settings(tab="Backtest"):
             swing_bars = int(pullback_columns[1].number_input("Swing high lookback (bars)", min_value=2, max_value=120, value=20, step=1, key="swing_bars"))
             pullback_bars = int(pullback_columns[0].number_input("Pullback window (bars)", min_value=2, max_value=30, value=5, step=1, key="pullback_bars"))
             min_depth_atr = float(pullback_columns[1].number_input("Min dip depth (ATR)", min_value=0.0, max_value=10.0, value=1.5, step=0.1, key="min_depth_atr"))
-            st.caption(
+            caption(
                 f"Buy: {trend_mid}-bar MA rising and above the {trend_slow}-bar MA, a dip of at least {min_depth_atr:g} ATR "
                 f"from the {swing_bars}-bar high reaching the {pullback_ema} EMA within the last {pullback_bars} bars, then a "
                 "close above the prior high. Sell / exit: the mirror image in a downtrend."
@@ -7029,7 +7170,7 @@ def strategy_settings(tab="Backtest"):
             trend_slow = int(trend_columns[1].number_input("Trend slow MA (bars)", min_value=10, max_value=400, value=200, step=1, key="trend_slow"))
             max_hold_bars = int(st.number_input("Sell after at most this many bars", min_value=1, max_value=60,
                                                 value=10, step=1, key="reversal_max_hold"))
-            st.caption(
+            caption(
                 f"Buy: the first close below the prior {breakout_lookback}-bar low while the close is above the "
                 f"{trend_slow}-bar MA and the {trend_mid}-bar MA is above it. Sell / exit (Backtest): the first close "
                 f"above the prior bar's high, the bounce, or after {max_hold_bars} bars."
@@ -7325,9 +7466,9 @@ def render_optimizer(price_df, s):
 
     space = SEARCH_SPACES.get(s.setup)
     if space is None:
-        st.caption("The parameter search works on the daily signal rules, not the first-bar day trade.")
+        caption("The parameter search works on the daily signal rules, not the first-bar day trade.")
         return
-    st.caption(
+    caption(
         "Optuna's TPE sampler (a form of Bayesian optimization) tries settings, learns which areas score well and "
         "tries more there. It sees only the **tuning period** (the first part of the date range). The **forward "
         "period** after it is scored once, after the search, as a test of the settings it picked. Costs are included.")
@@ -7380,7 +7521,7 @@ def render_optimizer(price_df, s):
             key="optimizer_max_dd", help="A hard limit: settings whose tuning-period drawdown is deeper are not "
             "scored, whatever their return."))
         with st.expander("Custom score weights (used when the score is Custom)"):
-            st.caption("Score = the sum of weight x term over the tuning period; max drawdown is subtracted. "
+            caption("Score = the sum of weight x term over the tuning period; max drawdown is subtracted. "
                        "Ratios are around 0-3 and percentages around 0-50, so weight percentages lightly "
                        "(e.g. 0.02 x max drawdown % costs 0.4 for a 20% drawdown).")
             weight_columns = st.columns(2)
@@ -7487,7 +7628,7 @@ def render_optimizer(price_df, s):
     st.dataframe(table, hide_index=True, width="stretch", key="optimizer_results_table", column_config={
         column: st.column_config.NumberColumn(format="%.2f") for column in table.columns
         if column.endswith("score") or column.endswith("%")})
-    st.caption(
+    caption(
         "**Most stable** is the trial whose own score and its 5 nearest neighbours' scores average highest: a "
         "setting on a plateau, where nearby values also work. **Best single trial** is the top score, often a lucky "
         "spike. Trust a setting only if its forward score holds up against your current settings and buy & hold. "
@@ -7516,7 +7657,7 @@ def render_optimizer(price_df, s):
         y_options = [key for key in ranked if key != x_key]
         y_key = axis_columns[1].selectbox("and", y_options, index=0, format_func=labels.get, key="optimizer_heat_y")
         show_chart(optimizer_heatmap(trials, space, x_key, y_key, picks), width="stretch", key="optimizer_heatmap")
-        st.caption(
+        caption(
             "Each cell is the average tuning score of the trials that landed in it (blank: none tried there). The "
             "dots are the trials; where they bunch is where the search spent its time, the area it found "
             "promising. Trust a broad block of good colour, not a lone bright cell. The other searched settings vary "
@@ -7597,7 +7738,7 @@ def render_optimizer_details(result, space, stable, best, tune_window, forward_w
         if weight:
             st.latex(TERM_FORMULAS[term])
     limit = result.get("max_dd_limit")
-    st.caption(
+    caption(
         f"All terms are measured on the strategy's equity over the tuning period only, after costs; r = its "
         f"{'daily' if result['periods'] == 252 else 'bar'} returns, N = {result['periods']} bars a year, E = equity. "
         f"A setting gets no score (and the search is steered away) if it trades fewer than {result['min_trades']} "
@@ -7618,7 +7759,7 @@ def render_optimizer_details(result, space, stable, best, tune_window, forward_w
     skipped = trials.loc[trials["status"].ne("ok"), "status"].value_counts()
     skipped_text = ("; skipped: " + ", ".join(f"{count} {reason}" for reason, count in skipped.items())
                     if not skipped.empty else "; none skipped")
-    st.caption(
+    caption(
         f"{len(trials)} trials tried {len(trials) - repeats} distinct settings ({repeats} repeated an earlier trial; "
         "TPE re-proposes settings it likes, and a repeat is not backtested again or counted twice when picking). "
         f"Sampler: Optuna TPE, {result.get('start', 'Random')} start, seed {result['seed']}. Score: "
@@ -7632,7 +7773,7 @@ def render_optimizer_details(result, space, stable, best, tune_window, forward_w
     start_text = ("are a Latin hypercube: each setting's range is cut into equal slices and every slice is used "
                   "once, so the ground is mapped evenly" if start == "Latin hypercube" else
                   "pick values at random, to map the ground")
-    st.caption(
+    caption(
         f"The first {result['n_startup']} trials {start_text}. After that TPE splits "
         "the trials so far into the best ~10% and the rest, and picks the next values where the best trials are "
         "common and the rest are rare. Dots bunching up near the top as the trials go on means it found an area "
@@ -7642,7 +7783,7 @@ def render_optimizer_details(result, space, stable, best, tune_window, forward_w
     importance = param_importance(trials, space, searched)
     if importance:
         st.markdown("**Which settings mattered**")
-        st.caption("Share of the score's variation explained by each setting (Optuna's PED-ANOVA importance, "
+        caption("Share of the score's variation explained by each setting (Optuna's PED-ANOVA importance, "
                    "measured on the better trials). A setting near 0 barely changed the result; you could hold it "
                    "fixed and search the others more closely.")
         labels = {param.key: param.label for param in space.params}
@@ -7655,11 +7796,11 @@ def render_optimizer_details(result, space, stable, best, tune_window, forward_w
                           xaxis=dict(tickformat=".0%", title="Importance"))
         show_chart(fig, width="stretch", key="optimizer_importance_chart")
     elif len(searched) >= 2:
-        st.caption("Too few scored trials to say which settings mattered; run at least 10.")
+        caption("Too few scored trials to say which settings mattered; run at least 10.")
 
     if len(searched) >= 2:
         st.markdown("**Score against each setting**")
-        st.caption("Every trial's tuning score against one setting at a time. A broad band of high dots is a "
+        caption("Every trial's tuning score against one setting at a time. A broad band of high dots is a "
                    "plateau; a lone high dot is a spike.")
         show_chart(optimizer_chart(trials, space, searched, picks), width="stretch", key="optimizer_chart")
 
@@ -7673,7 +7814,7 @@ def render_optimizer_details(result, space, stable, best, tune_window, forward_w
     table.iloc[0, 0] = f"{table.iloc[0, 0]} (pick)"
     table = table.rename(
         columns={"trial": "Trial", "score": "Tuning score", "distance": "Distance", **labels})
-    st.caption(
+    caption(
         f"Trial {int(stable['trial'])} scored {stable['score']:.2f}. Its {len(neighbours)} nearest trials (distance "
         "0 = the same values, 1 = one setting across its whole range) average with it to "
         f"{stable['neighbourhood']:.2f}, the highest of any trial. The best single trial, {int(best['trial'])}, "
@@ -7796,7 +7937,7 @@ def render_backtest(s):
         st.error(f"No price data was returned for {ticker} between {start_date_str} and {end_date_str}.")
         return
 
-    st.caption(
+    caption(
         f"Loaded {len(df):,} {timeframe.lower()} bars: "
         f"{df.index.min():%Y-%m-%d} to {df.index.max():%Y-%m-%d}"
     )
@@ -7808,14 +7949,14 @@ def render_backtest(s):
             f"SEC diagnostic: {fundamentals_sec_error or 'No SEC error reported.'}"
         )
     else:
-        st.caption(
+        caption(
             f"Quarterly fundamentals source: {fundamentals_source}. "
             f"Loaded {len(fundamentals_df)} quarter-end records from "
             f"{fundamentals_df.index.min():%Y-%m-%d} to "
             f"{fundamentals_df.index.max():%Y-%m-%d}."
         )
         if fundamentals_sec_error:
-            st.caption(f"SEC fallback diagnostic: {fundamentals_sec_error}")
+            caption(f"SEC fallback diagnostic: {fundamentals_sec_error}")
 
     # The plain bars, before the chart's columns are added: the parameter search backtests on these.
     price_df = df[["Open", "High", "Low", "Close", "Volume"]].copy()
@@ -7853,7 +7994,7 @@ def render_backtest(s):
 
     pe_error = valuation_df["PE_Reconstruction_Error"].dropna()
     if not pe_error.empty:
-        st.caption(f"Maximum internal P/E calculation error: ${pe_error.max():.8f}")
+        caption(f"Maximum internal P/E calculation error: ${pe_error.max():.8f}")
 
     if setup == "opening_bar":
         trades, days = run_opening_bar({ticker: intraday_bars}, s.opening_bar)
@@ -8280,7 +8421,7 @@ def render_backtest(s):
         )
         fig.update_yaxes(range=[df["Low"].min() - pad, df["High"].max() + pad], row=1, col=1)
         fig.update_layout(meta=dict(axis_hover=True))
-        st.caption(f"The price panel shows every {s.opening_bar.bar_minutes}-minute bar. Pinch with two fingers "
+        caption(f"The price panel shows every {s.opening_bar.bar_minutes}-minute bar. Pinch with two fingers "
                    "to zoom the time, drag with two fingers to move (double-tap resets); the price scale fits "
                    "the bars in view.")
 
@@ -8342,7 +8483,7 @@ def exit_pct_slider(key):
 def opening_bar_settings(capital, bar_minutes=5):
     """Settings of the first-bar day trade, shown in the Signal panel; ``capital`` is the Account size."""
 
-    st.caption(
+    caption(
         f"If the first {bar_minutes}-minute bar closes at least N points above its open, the day is a long day: buy "
         "at that bar's close with the stop at its low, sized so a stop-out loses at most the chosen % of the Account "
         "size (the capital allocated to the stock). Other days the rule stays out, or, with shorting on, shorts a "
@@ -8389,7 +8530,7 @@ def opening_bar_settings(capital, bar_minutes=5):
             ema_period = int(st.number_input("EMA period (bars)", min_value=2, max_value=200, value=9, step=1,
                                              key="opening_bar_custom_ema"))
         custom_exit = CustomExit(OPENING_BAR_VALUES[left], operator, OPENING_BAR_VALUES[right], offset, ema_period)
-        st.caption(f"Exit: **{custom_exit.describe()}**")
+        caption(f"Exit: **{custom_exit.describe()}**")
     if exit_mode == "pullback":
         fill_label = st.selectbox(
             "Pullback exit fill", list(OPENING_BAR_FILLS), key="opening_bar_fill",
@@ -8512,7 +8653,7 @@ def render_opening_bar_details(trades, days, settings):
                                  f"avg {summary['Avg R']:+.2f} R", delta_color="off")
     tiles[3 % len(tiles)].metric("Costs", f"${summary['Costs']:,.0f}",
                                  f"${summary['Costs'] / summary['Trades']:.2f} a trade", delta_color="off")
-    st.caption(f"Exits: {summary['Stopped out %']:.0f}% stopped out, "
+    caption(f"Exits: {summary['Stopped out %']:.0f}% stopped out, "
                f"{summary['Pullback exit %'] + summary['Lower high exit %'] + summary['Custom exit %']:.0f}% on the "
                f"{exit_mode.replace('_', '-')} exit, "
                f"{summary['End of day %']:.0f}% sold before the close. Costs are commissions and fees; slippage is "
@@ -8534,7 +8675,7 @@ def render_opening_bar_details(trades, days, settings):
         )
     st.download_button("Download trades (CSV)", trades.to_csv(index=False), file_name="first_bar_day_trades.csv",
                        mime="text/csv")
-    st.caption(
+    caption(
         "Yahoo keeps about 60 days of 5- and 15-minute bars and 30 days of 1-minute bars, so this is a short sample: "
         "treat it as a first look, not proof. The stop is checked before the exit on every bar and fills at the stop "
         "(or the open on a gap past it). Return % is P&L over the capital."
@@ -8655,7 +8796,7 @@ def journal_rules():
     """What-if rule settings. Returns a WhatIfRules and the price-bar choice."""
 
     with settings_panel("What-if rules"):
-        st.caption("Your own buys and sells, replayed on Yahoo price bars with these changes.")
+        caption("Your own buys and sells, replayed on Yahoo price bars with these changes.")
         use_stop = st.checkbox("Stop loss, placed with the first buy", key="journal_use_stop")
         stop_pct = st.number_input("Stop distance from the first buy (%)", 0.25, 50.0, 3.0, 0.25,
                                    key="journal_stop_pct", disabled=not use_stop)
@@ -8805,7 +8946,7 @@ def render_journal_trip(trip, fills, rules):
     bars = load_journal_bars((trip["Symbol"],), f"{start:%Y-%m-%d}", f"{end:%Y-%m-%d}", interval).get(trip["Symbol"])
     window = chart_window(bars, trip["Entry date"], trip["Exit date"], interval)
     if window is None or window.empty:
-        st.caption(f"Yahoo has no {timeframe} bars for {trip['Symbol']} around this trade.")
+        caption(f"Yahoo has no {timeframe} bars for {trip['Symbol']} around this trade.")
         return
 
     intraday = interval in INTRADAY_CHART_INTERVALS
@@ -8836,10 +8977,10 @@ def render_journal_trip(trip, fills, rules):
                                  tickangle=0))
     show_chart(fig, width="stretch", key="journal_trip_chart")
     if trip_fills["Time"].isna().all() and intraday:
-        st.caption("The export has no trade times, so each marker sits on the first bar of its day that traded at "
+        caption("The export has no trade times, so each marker sits on the first bar of its day that traded at "
                    "its price.")
     elif not intraday:
-        st.caption(f"Each marker sits on the {'day' if interval == '1d' else 'week'} of its fill.")
+        caption(f"Each marker sits on the {'day' if interval == '1d' else 'week'} of its fill.")
 
 
 def journal_load_notes(upload):
@@ -8860,7 +9001,7 @@ def journal_load_notes(upload):
     st.session_state["journal_notes"] = notes
     st.session_state["journal_notes_file"] = file_id
     st.session_state["journal_notes_version"] = st.session_state.get("journal_notes_version", 0) + 1
-    st.caption(f"Loaded {len(loaded)} notes from {upload.name}.")
+    caption(f"Loaded {len(loaded)} notes from {upload.name}.")
 
 
 def with_notes(trips, notes):
@@ -8906,7 +9047,7 @@ def render_journal_note(trip):
         st.session_state["journal_notes"] = notes
         st.rerun()
     if note:
-        st.caption("Saved. Notes are kept while the app is open; use **Download notes** below to keep them.")
+        caption("Saved. Notes are kept while the app is open; use **Download notes** below to keep them.")
 
 
 def render_journal_improvements(data, closed, fills, rules, bar_choice):
@@ -8923,10 +9064,10 @@ def render_journal_improvements(data, closed, fills, rules, bar_choice):
         prepared, _ = journal_prepared(data, bar_choice)
     summary = improvement_summary(closed, notes, fills, prepared, rules)
     if summary.empty:
-        st.caption("None of the trades shown has a note with an action yet.")
+        caption("None of the trades shown has a note with an action yet.")
     else:
         st.dataframe(summary.style.format(JOURNAL_FORMATS, na_rep="-"), hide_index=True, width="stretch")
-        st.caption(
+        caption(
             "Each action is tested only on the trades you noted with it: stops, targets, sizes and time limits are "
             "replayed with the values under What-if rules (even when the rule is not ticked there); \"Skip the trade\" "
             "removes the trade's P&L; \"Hold the winner longer\" and \"Other\" add up your own estimates.")
@@ -8950,25 +9091,25 @@ def render_trade_journal():
         if upload is not None:
             data = journal_load_upload(upload, data)
         elif data is not None:
-            st.caption(f"Using **{data['name']}**. Upload another file to replace it.")
+            caption(f"Using **{data['name']}**. Upload another file to replace it.")
         if data is not None:
             journal_load_notes(st.file_uploader(
                 "Saved trade notes (.csv), optional", type=["csv"], key="journal_notes_upload",
                 help="The trades or notes CSV downloaded from this tab. Notes are kept while the app is open; "
                 "download them to keep them and load them here next time."))
 
-    st.caption("Import your IBKR trades, see where the profit and loss comes from, then replay the same trades with "
+    caption("Import your IBKR trades, see where the profit and loss comes from, then replay the same trades with "
                "different rules (a stop, a target, no adding to losers, a fixed size or a time limit). US-dollar trades "
                "only for now.")
     if data is None:
         st.info("Upload an IBKR trade export in the settings to start.")
         with st.expander("Which file to export from IBKR"):
-            st.markdown(
+            st.markdown(as_points(
                 "In the IBKR Portal, **Performance & Reports > Flex Queries**: create an Activity Flex Query with the "
                 "**Trades** section (executions), these fields: *CurrencyPrimary, Symbol, TradeID, OrderID, TradeDate, "
                 "Date/Time, Buy/Sell, Quantity, TradePrice, IBCommission, OrderType*, and save it as CSV (an Excel "
                 "copy works too). *Date/Time* is optional but lets the what-if replay place each fill in the right bar. "
-                "Trades in other currencies and currency conversions are left out.")
+                "Trades in other currencies and currency conversions are left out."))
         return
 
     trips_all, fills, notes = data["trips"], data["fills"], data["notes"]
@@ -8991,7 +9132,7 @@ def render_trade_journal():
         dropped.append(f"{notes['other_currency']:,} rows in {', '.join(notes['other_currencies'])}")
     if notes.get("forex"):
         dropped.append(f"{notes['forex']:,} currency conversions")
-    st.caption(
+    caption(
         f"**{data['name']}**: {notes['kept']:,} US-dollar executions, {len(trips_all[trips_all['Status'] == 'Closed']):,} "
         f"round trips from {first_day:%d %b} to {trips_all['Exit date'].max():%d %b %Y}"
         + (f"; {len(still_open)} still open and not counted ({', '.join(still_open['Symbol'])})" if len(still_open) else "")
@@ -9008,7 +9149,7 @@ def render_trade_journal():
     st.subheader("Your results")
     actual = journal_summary(closed)
     journal_tiles(actual)
-    st.caption(f"A round trip runs from the first buy (or short sale) to the sale that leaves no shares. Average "
+    caption(f"A round trip runs from the first buy (or short sale) to the sale that leaves no shares. Average "
                f"{journal_money(actual['Per trade'])} a trade; largest loss {journal_money(actual['Largest loss'])}. "
                "Fees are IBKR's commissions and fees.")
 
@@ -9023,7 +9164,7 @@ def render_trade_journal():
             tested = journal_summary(valid, "What-if P&L")
             journal_tiles(tested, compare=base)
             reasons = valid["What-if exit"].value_counts()
-            st.caption(
+            caption(
                 f"Compared on the same {len(valid):,} trades"
                 + (f" ({missing} without Yahoo price bars are left out of both)" if missing else "")
                 + f": your result {journal_money(base['Net P&L'])}, what-if {journal_money(tested['Net P&L'])}. Exits: "
@@ -9046,7 +9187,7 @@ def render_trade_journal():
                               xaxis_title="Stop distance from the first buy",
                               title="Net P&L for each stop distance (the other rules as set)")
             show_chart(fig, width="stretch", key="journal_sweep_chart")
-            st.caption("A tight stop cuts the big losses but also sells trades that dip and recover. The best stop on "
+            caption("A tight stop cuts the big losses but also sells trades that dip and recover. The best stop on "
                        "past trades is a guide, not a promise: check it again on trades made after you chose it.")
     else:
         journal_equity_chart({"Your trades": (journal_equity(closed), JOURNAL_ACTUAL_COLOR)})
@@ -9074,7 +9215,7 @@ def render_trade_journal():
     notes = st.session_state.get("journal_notes", {})
     shown = with_notes((valid if has_whatif else closed).sort_values("Entry date", ascending=False), notes)
     columns = JOURNAL_TABLE_COLUMNS + (JOURNAL_WHATIF_COLUMNS if has_whatif else []) + JOURNAL_NOTE_COLUMNS
-    st.caption("Click a column header to sort; select a row to see that trade's fills and chart.")
+    caption("Click a column header to sort; select a row to see that trade's fills and chart.")
     event = st.dataframe(shown[columns].style.format(JOURNAL_FORMATS, na_rep="-"), hide_index=True, width="stretch",
                          height=420, on_select="rerun", selection_mode="single-row", key="journal_trades_table")
     selected = event.selection.rows if event is not None and hasattr(event, "selection") else []
@@ -9202,7 +9343,7 @@ def render_portfolio_table():
         st.rerun()
     total = pd.to_numeric(edited["Weight %"], errors="coerce").fillna(0).sum()
     note = "" if abs(total - 100) < 0.05 else (" The rest sits in cash." if total < 100 else " Above 100% is borrowed.")
-    st.caption(f"Weights add up to {total:.1f}%.{note}")
+    caption(f"Weights add up to {total:.1f}%.{note}")
     return edited
 
 
@@ -9340,12 +9481,12 @@ def render_portfolio():
         max_year_dd = st.number_input("Every year's drawdown under (%)", 1.0, 100.0, step=0.5,
                                       key="portfolio_target_year_dd")
 
-    st.caption("Build a mix of funds or stocks, with optional trend lines and a volatility rule per holding, and see "
+    caption("Build a mix of funds or stocks, with optional trend lines and a volatility rule per holding, and see "
                "how it would have done against buy & hold. Prices include dividends; cash earns the 3-month T-bill; costs are included. Past results, not a forecast or a recommendation.")
     holdings = render_portfolio_table()
     spec, skipped = portfolio_spec_from_table(holdings)
     if skipped:
-        st.caption("Left out: " + ", ".join(skipped) + ".")
+        caption("Left out: " + ", ".join(skipped) + ".")
     if not spec.holdings:
         st.info("Add at least one ticker with a weight.")
         return
@@ -9375,7 +9516,7 @@ def render_portfolio():
 
     sources = result.sources.set_index("Ticker")
     limiter = sources["With stand-ins from"].idxmax()
-    st.caption(f"From {result.begin:%d %b %Y} (the first day every ticker has a price, {limiter} being the latest, "
+    caption(f"From {result.begin:%d %b %Y} (the first day every ticker has a price, {limiter} being the latest, "
                f"plus the rules' look-back) to {returns.index[-1]:%d %b %Y}. {cash_note}")
 
     st.subheader("Result")
@@ -9388,7 +9529,7 @@ def render_portfolio():
     table = portfolio_stats_table(periods, targets)
     st.dataframe(table.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
                  column_config={"": st.column_config.TextColumn("", pinned=True)})
-    st.caption(f"Targets: return above {min_return:g}% a year, worst fall under {max_dd:g}%, and no calendar year "
+    caption(f"Targets: return above {min_return:g}% a year, worst fall under {max_dd:g}%, and no calendar year "
                f"with a fall over {max_year_dd:g}% (counted from the year's start or a later high).")
     show_chart(portfolio_figure(returns, bench, bench_name, max_dd), width="stretch")
 
@@ -9405,7 +9546,7 @@ def render_portfolio():
     next_day = portfolio.next_rebalance_day(returns.index[-1], spec.rebalance)
     account = float(st.session_state.get("portfolio_account") or 0)
     weights = portfolio_weights_table(spec, result, closes, account)
-    st.caption(f"Targets from the close of {returns.index[-1]:%a %d %b %Y}, to trade at the close of the next "
+    caption(f"Targets from the close of {returns.index[-1]:%a %d %b %Y}, to trade at the close of the next "
                f"rebalance day ({next_day:%a %d %b %Y}"
                f"{'' if spec.band == 0 else f', if any holding is more than {spec.band * 100:g} points off'}). "
                "Held now = the weights after drifting since the last rebalance.")
@@ -9421,7 +9562,7 @@ def render_portfolio():
         for column in ["Own prices from", "With stand-ins from"]:
             shown[column] = pd.to_datetime(shown[column]).dt.strftime("%d %b %Y")
         st.dataframe(shown, hide_index=True, width="stretch")
-        st.caption("A stand-in lends its daily returns for the years before the ticker existed; it is not the same "
+        caption("A stand-in lends its daily returns for the years before the ticker existed; it is not the same "
                    "fund, so those years are an estimate. Built in: "
                    + "; ".join(f"{k} <- {', '.join(v)}" for k, v in portfolio.STAND_INS.items())
                    + ". SPYM was called SPLG until 2025; Yahoo keeps its history under SPYM.")
@@ -9435,7 +9576,7 @@ def render_portfolio_robustness(spec, result, bench, bench_name, cash, targets):
     """Tests that ask whether the result is luck or fitting: Monte Carlo histories, nearby settings, two halves."""
 
     st.subheader("Robustness checks")
-    st.caption("A backtest is one history and one set of settings. These checks ask how much of the result could be "
+    caption("A backtest is one history and one set of settings. These checks ask how much of the result could be "
                "luck of the order of events or of the exact settings chosen.")
     returns = result.returns
     min_return, max_dd, max_year_dd = targets
@@ -9461,7 +9602,7 @@ def render_portfolio_robustness(spec, result, bench, bench_name, cash, targets):
                                          if "met" not in c else "{:.0f}" for c in shown.columns if c}),
                      hide_index=True, width="stretch", column_config={"": st.column_config.TextColumn("", pinned=True)})
         real = portfolio.stats(returns)
-        st.caption(
+        caption(
             f"Each path is the same days cut into 1-month pieces and put back in a random order, so calm and wild "
             f"spells land differently. Bad 5% = the 25th worst of 500. The real history had a worst fall of "
             f"{real['Max drawdown %']:.1f}%; half the reshuffled ones fell more than "
@@ -9486,7 +9627,7 @@ def render_portfolio_robustness(spec, result, bench, bench_name, cash, targets):
     st.dataframe(nearby.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
                  height=35 * (len(nearby) + 1) + 3,
                  column_config={"": st.column_config.TextColumn("", pinned=True)})
-    st.caption("Trades missed: 10% of rebalance days skipped at random, 20 tries; the typical and the worst-falling "
+    caption("Trades missed: 10% of rebalance days skipped at random, 20 tries; the typical and the worst-falling "
                "try are shown. If small changes to the rules or a slower or faster rebalance change the result a lot, the settings "
                "were probably fitted to the past. The two halves should both look acceptable; a result that comes "
                "from one half only is weaker.")
@@ -9502,7 +9643,7 @@ def render_portfolio_tuning(spec, result, closes, cash, targets, start):
     """Optimization with a forward check, walk-forward and the swap test: the slower checks, run on request."""
 
     st.subheader("Tuning, walk-forward and other funds")
-    st.caption(
+    caption(
         "Optimization: tries every mix of trend lines 0.5-2x as long, volatility targets 0.5-1.5x and a daily, "
         "weekly or monthly rebalance (only the rules this portfolio uses). Walk-forward: each year it picks the best "
         "of those using only the years before, then trades that year with it. Other funds: the same rules with one "
@@ -9561,7 +9702,7 @@ def render_portfolio_tuning(spec, result, closes, cash, targets, start):
                      hide_index=True, width="stretch")
         correlation = table["Tuning score"].rank().corr(table["Forward score"].rank())
         best_forward_rank = int(table["Forward rank"].iloc[0])
-        st.caption(
+        caption(
             f"{len(table)} settings. The best on the tuning part ranked {best_forward_rank} of {len(table)} after it; "
             f"tuning rank vs forward rank correlation {correlation:+.2f} (near 0 or below: the tuning picked noise, "
             "so the article's curve-fitting warning applies and a reasonable round setting is as good as the best).")
@@ -9575,14 +9716,14 @@ def render_portfolio_tuning(spec, result, closes, cash, targets, start):
         with st.expander("Settings picked each year"):
             st.dataframe(picks.style.format({"Return %": "{:+.1f}", "Trend lines x": "{:g}", "Vola target x": "{:g}"}),
                          hide_index=True, width="stretch")
-        st.caption("If re-choosing each year does no better than keeping the settings as set, tuning adds nothing "
+        caption("If re-choosing each year does no better than keeping the settings as set, tuning adds nothing "
                    "you can use in real time.")
     if stored["swaps"]:
         st.markdown("**Other funds: one holding swapped for a similar fund**")
         swap_table = portfolio_stats_table(stored["swaps"], targets)
         st.dataframe(swap_table.style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"), height=35 * (len(swap_table) + 1) + 3,
                      hide_index=True, width="stretch", column_config={"": st.column_config.TextColumn("", pinned=True)})
-        st.caption("Each swap is next to the portfolio as set over the same years. Rules that only work on the exact "
+        caption("Each swap is next to the portfolio as set over the same years. Rules that only work on the exact "
                    "funds chosen are more likely fitted to them.")
 
 
@@ -9602,7 +9743,7 @@ def render_portfolio_presets(cash, targets, start):
             rows[f"SPY, same years as {name}"] = portfolio.buy_and_hold(closes["SPY"], returns.index)
     st.dataframe(portfolio_stats_table(rows, targets).style.format(PORTFOLIO_TABLE_FORMATS, na_rep="-"),
                  hide_index=True, width="stretch", column_config={"": st.column_config.TextColumn("", pinned=True)})
-    st.caption("Each preset over its own history with its own rebalance and leverage, next to SPY over the same days.")
+    caption("Each preset over its own history with its own rebalance and leverage, next to SPY over the same days.")
 
 
 # ============================================================
@@ -9774,13 +9915,13 @@ def render_saved_settings_box():
     store = settings_cloud()
     with settings_panel("Saved settings", expanded=False):
         if store is not None:
-            st.caption(
+            caption(
                 f"Every setting you change is saved in your private GitHub repository {store.repo} (and in this "
                 "browser as a backup), so every phone and computer gets the same settings, also after the app "
                 "reboots. Not saved: "
                 "downloaded data, results, uploaded files (Trade Journal) and the password.")
         else:
-            st.caption(
+            caption(
                 "Every setting you change is saved in this browser and comes back the next time you open the app, "
                 "also after the app reboots. Each phone or computer (and the home-screen app vs the browser) keeps "
                 "its own. Not saved: downloaded data, results, uploaded files (Trade Journal) and the password.")
@@ -9798,7 +9939,7 @@ def render_saved_settings_box():
             lines.append(f"{state['_settings_restored']} settings were put back from "
                          f"{state.get('_settings_source', 'this browser')} when this session started.")
         if lines:
-            st.caption(" ".join(lines))
+            caption(" ".join(lines))
         if store is not None:
             if "_settings_cloud_days" not in state:
                 try:
