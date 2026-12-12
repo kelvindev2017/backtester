@@ -24,7 +24,7 @@ WIRE = "rgba(110, 110, 110, 0.9)"
 PARKED_WIRE = "rgba(110, 110, 110, 0.6)"
 REGION_LINE = "rgba(128, 128, 128, 0.6)"
 SCENARIO_COLORS = {"Bear": "indianred", "Base": "royalblue", "Bull": "seagreen"}
-GUIDANCE_COLOR = "deeppink"     # dashed vertical lines and markers where the company announced guidance
+GUIDANCE_COLOR = "deeppink"     # markers on the close where the company announced guidance
 AXIS_TITLES = {"amount": "Reporting currency", "eps": "Per share", "price": "Price", "percent": "%", "share": "%",
                "multiple": "P/E (x)", "points": "P/E points", "count": "Items", "rate": "% a year",
                "rate_change": "% points"}
@@ -369,30 +369,167 @@ def guidance_days(result, days):
     return guided[["growth", "period"]]
 
 
-def add_guidance_lines(fig, result, days, price=None, row=1):
-    """Dashed vertical lines across the whole figure on each guidance day, plus (with ``price``) a marker on the
-    price there that names the guided growth when tapped; one legend entry. Shapes are set at once."""
+def add_guidance_markers(fig, result, days, price, row=1):
+    """A diamond on the close on each day the company announced guidance the model used; tapping one names the
+    guided growth and what it covers. One legend entry. Nothing without a price or guidance."""
 
     guided = guidance_days(result, days)
-    if guided.empty:
+    if guided.empty or price is None:
         return
-    fig.layout.shapes = list(fig.layout.shapes) + [
-        dict(type="line", x0=when, x1=when, y0=0, y1=1, xref="x", yref="paper", layer="below",
-             line=dict(color=GUIDANCE_COLOR, width=1.2, dash="dash")) for when in guided.index]
     what = np.where(guided["period"].astype(str) == "quarter", "next quarter", "fiscal year")
-    if price is not None:
-        y = pd.Series(price).reindex(guided.index, method="ffill").to_numpy(dtype=float)
-        trace = go.Scatter(x=guided.index, y=y, mode="markers", name="Guidance announced",
-                           marker=dict(symbol="diamond", size=8, color=GUIDANCE_COLOR),
-                           customdata=np.column_stack([guided["growth"].astype(float), what]),
-                           hovertemplate="Guidance: %{customdata[0]:+.1f}% growth, %{customdata[1]}<extra></extra>")
-    else:
-        trace = go.Scatter(x=[None], y=[None], mode="lines", name="Guidance announced",
-                           line=dict(color=GUIDANCE_COLOR, width=1.2, dash="dash"), hoverinfo="skip")
+    y = pd.Series(price).reindex(guided.index, method="ffill").to_numpy(dtype=float)
+    trace = go.Scatter(x=guided.index, y=y, mode="markers", name="Guidance announced",
+                       marker=dict(symbol="diamond", size=8, color=GUIDANCE_COLOR),
+                       customdata=np.column_stack([guided["growth"].astype(float), what]),
+                       hovertemplate="Guidance: %{customdata[0]:+.1f}% growth, %{customdata[1]}<extra></extra>")
     if row is None:
         fig.add_trace(trace)
     else:
         fig.add_trace(trace, row=row, col=1)
+
+REPORTED_COLOR = "saddlebrown"  # reported figures (Kelvin's colour code: brown reported, grey analysts, black model)
+GUIDANCE_PANELS = [("revenue", "quarter", "Revenue: next quarter guided vs reported"),
+                   ("revenue", "year", "Revenue: fiscal year guided vs reported (last 4 quarters)"),
+                   ("eps", "quarter", "EPS: next quarter guided vs reported"),
+                   ("eps", "year", "EPS: fiscal year guided vs reported (last 4 quarters)")]
+
+
+def guidance_points(guidance, quarters):
+    """Each revenue or EPS figure a company guided, set beside what it then reported for that period.
+
+    One row per guided figure: ``figure`` (revenue or eps), ``period`` (quarter or year), ``x`` (the release that
+    reported the period, or about 35 days after its end when not reported yet), ``low``/``mid``/``high`` (revenue
+    in the reporting currency; revenue growth turned into an amount against the year-earlier figure), ``actual``
+    (the quarter, or the four quarters to the fiscal year's end), ``announced``, ``basis``, ``text`` and ``latest``
+    (True for the last guidance given for that period). A figure under half or over three times the year-earlier
+    one is taken as a misread (such as a reported figure in the outlook sentence) and left out."""
+
+    columns = ["figure", "period", "x", "low", "mid", "high", "actual", "announced", "basis", "text", "latest"]
+    if guidance is None or len(guidance) == 0 or quarters is None or quarters.empty:
+        return pd.DataFrame(columns=columns)
+    frame = pd.DataFrame(guidance).copy()
+    frame = frame[frame["metric"].isin(["revenue", "revenue_growth", "eps"])]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    quarters = quarters.sort_index()
+    series = {}
+    for figure, column in [("revenue", "Revenue"), ("eps", "EPS")]:
+        values = pd.to_numeric(quarters[column], errors="coerce") if column in quarters else pd.Series(dtype=float)
+        values.index = pd.DatetimeIndex(values.index).normalize()
+        series[figure] = values[~values.index.duplicated(keep="last")].dropna()
+
+    def reported(figure, period, end):
+        """The value for the period that ended on ``end`` and the day it was released (NaN, None if not yet)."""
+        values = series[figure]
+        dates = values.index
+        after = values[(dates > end + pd.Timedelta(days=5)) & (dates <= end + pd.Timedelta(days=100))]
+        if after.empty:
+            return np.nan, None
+        day = after.index[0]
+        if period == "quarter":
+            return float(after.iloc[0]), day
+        last4 = values[values.index <= day].tail(4)
+        if len(last4) < 4 or (last4.index[-1] - last4.index[0]).days > 400:
+            return np.nan, day
+        return float(last4.sum()), day
+
+    rows = []
+    for row in frame.itertuples():
+        end = pd.to_datetime(row.period_end, errors="coerce")
+        low, high = pd.to_numeric(row.low, errors="coerce"), pd.to_numeric(row.high, errors="coerce")
+        if pd.isna(end) or not (np.isfinite(low) and np.isfinite(high)) or row.period not in ("quarter", "year"):
+            continue
+        figure = "eps" if row.metric == "eps" else "revenue"
+        base, _ = reported(figure, row.period, end - pd.Timedelta(days=365))
+        if row.metric == "revenue_growth":
+            if not (np.isfinite(base) and base > 0):
+                continue
+            low, high = base * (1 + low / 100), base * (1 + high / 100)
+        mid = (low + high) / 2
+        actual, day = reported(figure, row.period, end)
+        # Checked against the year-earlier figure, else what was reported for the period, else (not reported yet)
+        # the latest figure: with none of them it cannot be checked and is left out.
+        check = base if np.isfinite(base) and base > 0 else actual
+        if not (np.isfinite(check) and check > 0) and day is None and len(series[figure]) >= 4:
+            latest = series[figure]
+            check = float(latest.iloc[-1] if row.period == "quarter" else latest.tail(4).sum())
+        if not (np.isfinite(check) and check > 0 and 0.5 <= mid / check <= 3):
+            continue
+        rows.append({"figure": figure, "period": row.period, "x": day if day is not None else end + pd.Timedelta(days=35),
+                     "low": min(low, high), "mid": mid, "high": max(low, high), "actual": actual,
+                     "announced": pd.to_datetime(row.date).normalize(), "basis": getattr(row, "basis", ""),
+                     "text": getattr(row, "text", ""), "end": end})
+    if not rows:
+        return pd.DataFrame(columns=columns)
+    out = pd.DataFrame(rows).sort_values(["figure", "period", "end", "announced"])
+    # Several figures can come on one day for one period (a revenue amount and a growth rate): keep the amount's.
+    out = out.drop_duplicates(["figure", "period", "end", "announced"], keep="first")
+    out["latest"] = ~out.duplicated(["figure", "period", "end"], keep="last")
+    out["basis"] = out["basis"].fillna("").astype(str)
+    return out[columns].reset_index(drop=True)
+
+
+def guidance_figure(guidance, quarters, ticker="", mobile=False):
+    """Guided revenue and EPS (the middle of the range, whiskers to its low and high) against what the company then
+    reported, one panel each for next-quarter and fiscal-year guidance that the company gave. None without any."""
+
+    points = guidance_points(guidance, quarters)
+    if points.empty:
+        return None
+    # Only where there are reported figures to set the guidance against.
+    first = pd.DatetimeIndex(quarters.index).normalize().min() - pd.Timedelta(days=60)
+    points = points[points["x"] >= first]
+    if points.empty:
+        return None
+    panels = [(figure, period, title) for figure, period, title in GUIDANCE_PANELS
+              if ((points["figure"] == figure) & (points["period"] == period)).any()]
+    revenue = points[points["figure"] == "revenue"]
+    scale, unit = (1e9, "B") if len(revenue) and revenue["mid"].abs().max() >= 1e9 else (1e6, "M")
+    height = 300 * len(panels) + 60
+    fig = make_subplots(rows=len(panels), cols=1, vertical_spacing=(110 if mobile else 80) / height,
+                        subplot_titles=[f"{ticker} {title}".strip() if i == 0 else title
+                                        for i, (_, _, title) in enumerate(panels)])
+    for row, (figure, period, _) in enumerate(panels, start=1):
+        div = scale if figure == "revenue" else 1.0
+        fmt = f"%{{y:,.2f}}{unit}" if figure == "revenue" else "%{y:,.2f}"
+        column = "EPS" if figure == "eps" else "Revenue"
+        values = pd.to_numeric(quarters[column], errors="coerce") if column in quarters else pd.Series(dtype=float)
+        values.index = pd.DatetimeIndex(values.index).normalize()
+        values = values[~values.index.duplicated(keep="last")].dropna()
+        if period == "year":
+            values = values.rolling(4).sum().dropna()
+        values = values[values.index >= first]
+        label = "Reported" if period == "quarter" else "Reported, last 4 quarters"
+        fig.add_trace(go.Scatter(x=values.index, y=values / div, name=label, mode="lines+markers",
+                                 line=dict(width=1.6, color=REPORTED_COLOR), marker=dict(size=5, color=REPORTED_COLOR),
+                                 hovertemplate=f"{label}: {fmt}<extra></extra>"), row=row, col=1)
+        part = points[(points["figure"] == figure) & (points["period"] == period)].copy()
+        # Earlier updates for the same period step left of the release (12 days each), so the path of the
+        # guidance toward what was reported reads left to right.
+        later = part.groupby("x").cumcount(ascending=False)
+        part["x"] = part["x"] - pd.to_timedelta(12 * later, unit="D")
+        for latest, name, opacity in [(False, "Earlier guidance for the period", 0.35), (True, "Guidance (last given)", 1.0)]:
+            shown = part[part["latest"] == latest]
+            if shown.empty:
+                continue
+            what = np.column_stack([shown["low"] / div, shown["high"] / div, shown["announced"].dt.strftime("%Y-%m-%d"),
+                                    shown["basis"].replace("", "basis not stated")])
+            fig.add_trace(go.Scatter(
+                x=shown["x"], y=shown["mid"] / div, name=name, mode="markers",
+                marker=dict(symbol="diamond", size=9, color=GUIDANCE_COLOR, opacity=opacity),
+                error_y=dict(type="data", symmetric=False, array=(shown["high"] - shown["mid"]) / div,
+                             arrayminus=(shown["mid"] - shown["low"]) / div, color=GUIDANCE_COLOR, thickness=1.4, width=4),
+                customdata=what,
+                hovertemplate=(f"{name}: %{{customdata[0]:,.2f}} to %{{customdata[1]:,.2f}}"
+                               + (unit if figure == "revenue" else "")
+                               + " (given %{customdata[2]}, %{customdata[3]})<extra></extra>")), row=row, col=1)
+        fig.update_yaxes(title_text=None if mobile else (f"Revenue ({unit})" if figure == "revenue" else "EPS"),
+                         row=row, col=1)
+    for annotation in fig.layout.annotations:
+        annotation.update(font=dict(size=10 if mobile else 12), x=0, xanchor="left")
+    fig.update_layout(height=height, hovermode="x unified", margin=dict(l=10, r=10, t=40, b=40))
+    legends_under_panels(fig, len(panels), height, dates_every_row=True)
+    return fig
 
 
 def block_signals_figure(result, block, mobile=False):
@@ -423,7 +560,6 @@ def block_signals_figure(result, block, mobile=False):
             scenario = next((case for case in SCENARIOS if name.endswith(f"_{case.lower()}")), None)
             fig.add_trace(_signal_trace(result, name, SCENARIO_COLORS.get(scenario)), row=row, col=1)
         fig.update_yaxes(title_text=None if mobile else AXIS_TITLES.get(axis), row=row, col=1)
-    add_guidance_lines(fig, result, result["daily"].index)
     for annotation in fig.layout.annotations:
         annotation.update(font=dict(size=10 if mobile else 12), x=0, xanchor="left")
     fig.update_layout(height=max(320, (190 if mobile else 220) * len(panels) + 80), hovermode="x unified",
@@ -505,7 +641,7 @@ def model_price_figure(result, ticker="", mobile=False):
         fig.layout.shapes = list(fig.layout.shapes) + [
             dict(type="line", x0=when, x1=when, y0=0, y1=1, xref="x", yref="paper", layer="below",
                  line=dict(color="rgba(120, 120, 120, 0.35)", width=1, dash="dot")) for when in inside]
-    add_guidance_lines(fig, result, daily.index, price=daily["close"])
+    add_guidance_markers(fig, result, daily.index, daily["close"])
     for annotation in fig.layout.annotations:
         annotation.update(font=dict(size=10 if mobile else 12), x=0, xanchor="left")
     fig.update_layout(height=height, hovermode="x unified", margin=dict(l=10, r=10, t=40, b=40))
@@ -541,7 +677,7 @@ def price_and_fundamentals_figure(result, ticker="", mobile=False):
         fig.add_trace(go.Scatter(x=daily.index, y=earnings / top * 100, name="Earnings (highest = 100)", mode="lines",
                                  line_shape="hv", line=dict(width=1.4, color="mediumpurple", dash="dot"), yaxis="y3",
                                  hovertemplate="Earnings: %{y:.0f} (highest = 100)<extra></extra>"))
-    add_guidance_lines(fig, result, daily.index, price=daily["close"] if "close" in daily else None, row=None)
+    add_guidance_markers(fig, result, daily.index, daily["close"] if "close" in daily else None, row=None)
     small = 9 if mobile else 11
     fig.update_layout(
         height=400 if mobile else 440, hovermode="x unified", margin=dict(l=10, r=10, t=30, b=10),
