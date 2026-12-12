@@ -109,14 +109,14 @@ def test_guidance_days_are_marked_on_the_model_charts():
     release = quarters.index[-1]
     guidance = guidance_rows([[release, "quarter", release + pd.Timedelta(days=60), "revenue", 1200.0, 1200.0]])
     result = run_model(quarters, close, None, model_params(), guidance=guidance)
-    for fig in [model_price_figure(result), price_and_fundamentals_figure(result),
-                block_signals_figure(result, "multiple_builder")]:
-        lines = [shape for shape in fig.layout.shapes if shape.line.color == GUIDANCE_COLOR]
-        assert len(lines) == 1 and lines[0].line.dash == "dash"
-        assert pd.Timestamp(lines[0].x0) == release
-        assert "Guidance announced" in [trace.name for trace in fig.data]
+    for fig in [model_price_figure(result), price_and_fundamentals_figure(result)]:
+        # A diamond on the close marks the day; no vertical lines.
+        assert not [shape for shape in fig.layout.shapes if shape.line.color == GUIDANCE_COLOR]
+        marker = next(trace for trace in fig.data if trace.name == "Guidance announced")
+        assert [pd.Timestamp(x) for x in marker.x] == [release] and marker.marker.symbol == "diamond"
+    assert "Guidance announced" not in [trace.name for trace in block_signals_figure(result, "multiple_builder").data]
     marker = next(trace for trace in model_price_figure(result).data if trace.name == "Guidance announced")
     assert float(marker.customdata[0][0]) == pytest.approx(20.0)
     # Without guidance nothing is marked.
     plain = model_price_figure(run_model(quarters, close, None, model_params()))
-    assert not [shape for shape in plain.layout.shapes if shape.line.color == GUIDANCE_COLOR]
+    assert "Guidance announced" not in [trace.name for trace in plain.data]
