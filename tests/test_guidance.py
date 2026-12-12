@@ -120,3 +120,32 @@ def test_guidance_days_are_marked_on_the_model_charts():
     # Without guidance nothing is marked.
     plain = model_price_figure(run_model(quarters, close, None, model_params()))
     assert "Guidance announced" not in [trace.name for trace in plain.data]
+
+
+def test_guided_revenue_and_eps_are_plotted_against_what_was_reported():
+    from analysis.model_diagram import guidance_figure, guidance_points
+    quarters = make_quarters(count=16, growth=0.0)   # revenue 1000 a quarter
+    quarters["EPS"] = 1.0
+    ends = quarters.index - pd.Timedelta(days=30)    # each release comes 30 days after its quarter ends
+    rows = [[quarters.index[-6], "quarter", ends[-5], "revenue", 1050.0, 1070.0],
+            [quarters.index[-6], "quarter", ends[-5], "eps", 0.95, 1.05],
+            [quarters.index[-3], "year", ends[-1], "revenue_growth", 4.0, 6.0],
+            [quarters.index[-2], "year", ends[-1], "revenue", 4100.0, 4300.0],
+            [quarters.index[-2], "quarter", ends[-1], "eps", 9.0, 9.0],   # a misread: nine times the year before
+            [quarters.index[-1], "quarter", ends[-1] + pd.Timedelta(days=91), "revenue", 1100.0, 1100.0]]
+    points = guidance_points(guidance_rows(rows), quarters)
+    quarter_revenue = points[(points.figure == "revenue") & (points.period == "quarter")]
+    assert quarter_revenue["mid"].iloc[0] == pytest.approx(1060.0) and quarter_revenue["actual"].iloc[0] == pytest.approx(1000.0)
+    assert quarter_revenue["x"].iloc[0] == quarters.index[-5].normalize()
+    # Not reported yet: placed about 35 days after the quarter ends, no actual.
+    assert quarter_revenue["x"].iloc[-1] > quarters.index[-1] and np.isnan(quarter_revenue["actual"].iloc[-1])
+    year = points[(points.figure == "revenue") & (points.period == "year")]
+    # Growth of 4% to 6% against the year before (4000) is 4160 to 4240; the later update is the last given.
+    assert list(year["low"]) == pytest.approx([4160.0, 4100.0]) and list(year["latest"]) == [False, True]
+    assert year["actual"].iloc[-1] == pytest.approx(4000.0)
+    assert not ((points.figure == "eps") & (points["mid"] > 5)).any()
+    fig = guidance_figure(guidance_rows(rows), quarters, "TEST")
+    titles = [annotation.text for annotation in fig.layout.annotations]
+    assert titles[0].startswith("TEST Revenue: next quarter") and len(titles) == 3
+    assert {"Reported", "Guidance (last given)", "Earlier guidance for the period"} <= {trace.name for trace in fig.data}
+    assert guidance_figure(None, quarters) is None

@@ -255,6 +255,7 @@ from analysis.valuation_model import (
 from analysis.model_equations import EQUATIONS as MODEL_EQUATIONS, SYMBOLS as MODEL_SYMBOLS, stock_pay_haircut_per_share, worked_equations
 from analysis.model_diagram import (
     block_signals_figure,
+    guidance_figure,
     items_table,
     model_diagram,
     model_price_figure,
@@ -6327,6 +6328,13 @@ def render_valuation_model():
         + "An estimate from stated assumptions, not investment advice.")
     st.markdown(f"**{ticker} price against growth, gross margin and earnings**")
     show_chart(price_and_fundamentals_figure(result, ticker, mobile=MOBILE), width="stretch")
+    guidance_chart = guidance_figure(guidance, inputs.quarters, ticker, mobile=MOBILE)
+    if guidance_chart is not None:
+        show_chart(guidance_chart, width="stretch")
+        caption("Company guidance (pink, middle of the range with its low and high) against what was then reported "
+                "(brown). Faded diamonds are earlier guidance for the same period, left to right in the order given. "
+                "Growth guidance is turned into an amount from the year-earlier figure; organic or constant-currency "
+                "growth can differ from reported.")
     caption("Close, risk-adjusted fair value and model fair value with no growth next year (dashed) on the left axis; on the right, the revenue growth a year over the growth "
                "history and the gross margin that feed the fundamental P/E, the latest quarter's revenue growth against "
                "the same quarter a year earlier (red: the figure the market reacts to, so it turns 2-3 quarters before "
