@@ -24,6 +24,7 @@ WIRE = "rgba(110, 110, 110, 0.9)"
 PARKED_WIRE = "rgba(110, 110, 110, 0.6)"
 REGION_LINE = "rgba(128, 128, 128, 0.6)"
 SCENARIO_COLORS = {"Bear": "indianred", "Base": "royalblue", "Bull": "seagreen"}
+GUIDANCE_COLOR = "deeppink"     # dashed vertical lines and markers where the company announced guidance
 AXIS_TITLES = {"amount": "Reporting currency", "eps": "Per share", "price": "Price", "percent": "%", "share": "%",
                "multiple": "P/E (x)", "points": "P/E points", "count": "Items", "rate": "% a year",
                "rate_change": "% points"}
@@ -357,6 +358,43 @@ CHART_HIDDEN = ("cycle_on", "cycle_past_sum", "cycle_years_used")
 CYCLE_SIGNALS = ("next_year_eps", "cycle_eps", "cycle_trend")
 
 
+def guidance_days(result, days):
+    """The days in ``days``' window on which the company announced guidance the model used, with the guided
+    growth (%) and what was guided (next quarter or the fiscal year). Empty when there is none."""
+
+    guided = result.get("guidance")
+    if guided is None or len(guided) == 0 or len(days) == 0:
+        return pd.DataFrame(columns=["growth", "period"])
+    guided = guided[(guided.index >= days[0]) & (guided.index <= days[-1])]
+    return guided[["growth", "period"]]
+
+
+def add_guidance_lines(fig, result, days, price=None, row=1):
+    """Dashed vertical lines across the whole figure on each guidance day, plus (with ``price``) a marker on the
+    price there that names the guided growth when tapped; one legend entry. Shapes are set at once."""
+
+    guided = guidance_days(result, days)
+    if guided.empty:
+        return
+    fig.layout.shapes = list(fig.layout.shapes) + [
+        dict(type="line", x0=when, x1=when, y0=0, y1=1, xref="x", yref="paper", layer="below",
+             line=dict(color=GUIDANCE_COLOR, width=1.2, dash="dash")) for when in guided.index]
+    what = np.where(guided["period"].astype(str) == "quarter", "next quarter", "fiscal year")
+    if price is not None:
+        y = pd.Series(price).reindex(guided.index, method="ffill").to_numpy(dtype=float)
+        trace = go.Scatter(x=guided.index, y=y, mode="markers", name="Guidance announced",
+                           marker=dict(symbol="diamond", size=8, color=GUIDANCE_COLOR),
+                           customdata=np.column_stack([guided["growth"].astype(float), what]),
+                           hovertemplate="Guidance: %{customdata[0]:+.1f}% growth, %{customdata[1]}<extra></extra>")
+    else:
+        trace = go.Scatter(x=[None], y=[None], mode="lines", name="Guidance announced",
+                           line=dict(color=GUIDANCE_COLOR, width=1.2, dash="dash"), hoverinfo="skip")
+    if row is None:
+        fig.add_trace(trace)
+    else:
+        fig.add_trace(trace, row=row, col=1)
+
+
 def block_signals_figure(result, block, mobile=False):
     """Every input and output signal of one block over time: inputs in the upper panels, outputs in the lower ones.
 
@@ -385,6 +423,7 @@ def block_signals_figure(result, block, mobile=False):
             scenario = next((case for case in SCENARIOS if name.endswith(f"_{case.lower()}")), None)
             fig.add_trace(_signal_trace(result, name, SCENARIO_COLORS.get(scenario)), row=row, col=1)
         fig.update_yaxes(title_text=None if mobile else AXIS_TITLES.get(axis), row=row, col=1)
+    add_guidance_lines(fig, result, result["daily"].index)
     for annotation in fig.layout.annotations:
         annotation.update(font=dict(size=10 if mobile else 12), x=0, xanchor="left")
     fig.update_layout(height=max(320, (190 if mobile else 220) * len(panels) + 80), hovermode="x unified",
@@ -466,6 +505,7 @@ def model_price_figure(result, ticker="", mobile=False):
         fig.layout.shapes = list(fig.layout.shapes) + [
             dict(type="line", x0=when, x1=when, y0=0, y1=1, xref="x", yref="paper", layer="below",
                  line=dict(color="rgba(120, 120, 120, 0.35)", width=1, dash="dot")) for when in inside]
+    add_guidance_lines(fig, result, daily.index, price=daily["close"])
     for annotation in fig.layout.annotations:
         annotation.update(font=dict(size=10 if mobile else 12), x=0, xanchor="left")
     fig.update_layout(height=height, hovermode="x unified", margin=dict(l=10, r=10, t=40, b=40))
@@ -501,6 +541,7 @@ def price_and_fundamentals_figure(result, ticker="", mobile=False):
         fig.add_trace(go.Scatter(x=daily.index, y=earnings / top * 100, name="Earnings (highest = 100)", mode="lines",
                                  line_shape="hv", line=dict(width=1.4, color="mediumpurple", dash="dot"), yaxis="y3",
                                  hovertemplate="Earnings: %{y:.0f} (highest = 100)<extra></extra>"))
+    add_guidance_lines(fig, result, daily.index, price=daily["close"] if "close" in daily else None, row=None)
     small = 9 if mobile else 11
     fig.update_layout(
         height=400 if mobile else 440, hovermode="x unified", margin=dict(l=10, r=10, t=30, b=10),

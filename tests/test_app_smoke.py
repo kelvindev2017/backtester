@@ -1115,16 +1115,19 @@ def test_valuation_model_switches_between_forward_and_trailing_pe(offline, monke
     app = open_tab(start_app(), "Valuation Model")
     app.text_input(key="model_ticker").input("NVDA")
     open_tab(app, "Valuation Model")
-    assert app.session_state["model_NVDA_pe_basis"] == "Forward"
+    # Trailing is the default basis (the MDT/BSX settings).
+    assert app.session_state["model_NVDA_pe_basis"] == "Trailing"
     assert app.session_state["model_NVDA_pe_cap"] == 300
-    assert any("forward P/Es" in element.value for element in app.caption)
-    app.radio(key="model_NVDA_pe_basis").set_value("Trailing")
-    open_tab(app, "Valuation Model")
     assert any("trailing P/Es applied" in element.value for element in app.caption)
+    # Guidance is always on: there is no switch for it.
+    assert "model_NVDA_use_guidance" not in [box.key for box in app.checkbox]
+    app.radio(key="model_NVDA_pe_basis").set_value("Forward")
+    open_tab(app, "Valuation Model")
+    assert any("forward P/Es" in element.value for element in app.caption)
     # A new ticker goes back to the default basis.
     app.text_input(key="model_ticker").input("AMD")
     open_tab(app, "Valuation Model")
-    assert app.session_state["model_AMD_pe_basis"] == "Forward"
+    assert app.session_state["model_AMD_pe_basis"] == "Trailing"
 
 
 def test_model_haircut_starts_at_stock_pay_and_equations_show(offline, monkeypatch):
