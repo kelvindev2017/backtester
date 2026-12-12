@@ -827,6 +827,46 @@ def test_through_cycle_auto_has_hysteresis():
     assert through_cycle_eps(past, 6.0, 1.0, params, was_on=True)[2]
 
 
+def test_usual_premium_leaves_out_months_at_the_cap():
+    from analysis.valuation_model import usual_implied_erp
+    days = pd.bdate_range("2020-01-01", "2023-12-29")
+    month = days.to_period("M")
+    growth = pd.Series(10.0, index=days)
+    half = pd.Series(2.0, index=days)
+    yields = pd.Series(4.0, index=days)
+    params = model_params({"erp_cap_applies": True})
+    # A market P/E of 15x most months; every third month a P/E of 2x, far below what any premium up to the cap gives.
+    odd = pd.Series([m.month % 3 == 0 for m in month], index=days)
+    market_pe = pd.Series(15.0, index=days).where(~odd, 2.0)
+    values, usual = usual_implied_erp(market_pe, growth, half, yields, params, 2)
+    assert values[odd].max() == pytest.approx(params["implied_erp_cap"])
+    kept, _ = usual_implied_erp(market_pe, growth, half, yields, params, 2)
+    with_bounds = usual_implied_erp(market_pe, growth, half, yields, {**params, "skip_bounded_erp": False}, 2)[1]
+    measured = values[~odd].iloc[-1]
+    # Left out, the usual premium is the measured months' median; kept in, the capped months pull it up.
+    assert usual.iloc[-1] == pytest.approx(measured, abs=0.01)
+    assert with_bounds.iloc[-1] >= usual.iloc[-1] - 1e-9
+
+
+def test_premium_warning_flags_a_close_beyond_the_cap():
+    from analysis.valuation_model import premium_warning
+    capped = model_params({"anchor_source": "Fundamentals", "erp_cap_applies": True})
+    assert "above the 20% cap" in premium_warning({"pe_erp": 8.0, "implied_erp": 20.0, "now_yield": 4.5}, capped)
+    free = model_params({"anchor_source": "Fundamentals"})
+    assert "implies a risk premium of 35.0%, above 20%" in premium_warning(
+        {"pe_erp": 8.0, "implied_erp": 35.0, "now_yield": 4.5}, free)
+    assert "usual premium itself is 25.0%" in premium_warning({"pe_erp": 25.0, "implied_erp": 25.0, "now_yield": 4.5}, free)
+
+
+def test_implied_premium_is_solved_past_the_cap_by_default():
+    from analysis.valuation_model import fundamental_pe, implied_erp
+    params = model_params()
+    # The P/E at a 35% premium: with no cap the solve finds 35%; with the cap it stops at 20%.
+    pe = fundamental_pe(10, None, 4.0, {**params, "equity_premium": 35.0}, half_life=2)
+    assert implied_erp(pe, 10, 2, 4.0, params) == pytest.approx(35.0, abs=0.01)
+    assert implied_erp(pe, 10, 2, 4.0, {**params, "erp_cap_applies": True}) == pytest.approx(20.0)
+
+
 def test_premium_warning_flags_a_low_or_negative_usual_premium():
     from analysis.valuation_model import premium_warning
     params = model_params({"anchor_source": "Fundamentals"})

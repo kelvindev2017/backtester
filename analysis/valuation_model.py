@@ -108,7 +108,9 @@ DEFAULT_PARAMS = {
     "market_implied_erp": True,      # use the risk premium the market usually prices this stock at (below)
     "erp_lookback_years": 2,         # ... the usual premium is the median over this many years of month-ends
     "implied_erp_floor": -2.0,       # ... the implied premium is solved within this floor
-    "implied_erp_cap": 20.0,         # ... and this cap, in %
+    "implied_erp_cap": 20.0,         # ... a premium above this % is flagged (and is the solve's cap when the next is on)
+    "erp_cap_applies": False,        # ... True: the solve stops at the cap; False: solved up to ERP_SEARCH_MAX, flagged
+    "skip_bounded_erp": True,        # ... months at the floor or cap are left out of the usual premium's median
     "roll_forward_eps": True,
     "past_base": "EPS trend",        # base growth before the latest release: EPS trend (history rule) or Revenue rule        # next year's EPS rolls forward between releases (the next 12 months, each day)
     "erp_flag_level": 2.5,           # ... the market's premium is used even when negative; below this % it is flagged
@@ -340,6 +342,9 @@ BLOCKS = {
                 "equity_premium": "Fundamental P/E: equity risk premium %",
                 "market_implied_erp": "Fundamental P/E: use the market's usual implied risk premium (1 = yes)",
                 "erp_lookback_years": "Fundamental P/E: look-back for the usual implied premium, years",
+                "skip_bounded_erp": "Fundamental P/E: leave months at the premium floor or cap out of the usual one (1 = yes)",
+                "implied_erp_cap": "Fundamental P/E: implied premium warning level (the cap when applied), %",
+                "erp_cap_applies": "Fundamental P/E: stop the implied premium at that level (1 = yes)",
                 "base_yield": "Fundamental P/E: yield without rate data %",
                 "terminal_growth": "Fundamental P/E: growth after the growth years %",
                 "reinvest_return": "Fundamental P/E: return on reinvested earnings % (0 = all paid out)",
@@ -1156,8 +1161,7 @@ def implied_erp(market_pe, growth, half_life, yield_pct, params):
             and np.isfinite(growth) and half_life is not None and np.isfinite(half_life)):
         return np.nan
     yield_pct = yield_pct if yield_pct is not None and np.isfinite(yield_pct) else params["base_yield"]
-    low = max(float(params["implied_erp_floor"]), params["terminal_growth"] + 1.0 - yield_pct)
-    high = max(low, float(params["implied_erp_cap"]))
+    low, high = erp_bounds(yield_pct, params)
 
     def pe_at(erp):
         return fundamental_pe(growth, None, yield_pct, {**params, "equity_premium": erp}, half_life=half_life)
@@ -1191,8 +1195,33 @@ def usual_implied_erp(market_pe, growth, half_life, yields, params, lookback_yea
                         for day in ends], index=pd.DatetimeIndex(ends.values), dtype=float)
     months = max(1, int(round(12 * float(lookback_years))))
     usual = values.shift(1).rolling(months, min_periods=min(months, 12)).median()
+    if params.get("skip_bounded_erp", True):
+        # A month at the floor or cap is "beyond the range", not a measured premium: its true value is lower or
+        # higher than the bound, so it would pull the median towards the bound. Such months sit out, as long as
+        # enough measured months remain (half the minimum); otherwise the median keeps them.
+        bounds = [erp_bounds(yields.get(day), params) for day in ends]
+        low = pd.Series([b[0] for b in bounds], index=values.index)
+        high = pd.Series([b[1] for b in bounds], index=values.index)
+        measured = values.where((values > low + 1e-6) & (values < high - 1e-6))
+        need = max(1, min(months, 12) // 2)
+        clean = measured.shift(1).rolling(months, min_periods=need).median()
+        usual = clean.combine_first(usual)
     on_day = lambda series: series.reindex(series.index.union(days)).ffill().reindex(days)
     return on_day(values), on_day(usual)
+
+
+def erp_bounds(yield_pct, params):
+    """(floor, ceiling) of the implied premium solve at a yield. The floor is also kept where the required return stays
+    1 point above the terminal growth; the ceiling is the cap when ``erp_cap_applies``, else ``ERP_SEARCH_MAX``."""
+
+    params = model_params(params)
+    yield_pct = yield_pct if yield_pct is not None and np.isfinite(yield_pct) else params["base_yield"]
+    low = max(float(params["implied_erp_floor"]), params["terminal_growth"] + 1.0 - yield_pct)
+    high = float(params["implied_erp_cap"]) if params.get("erp_cap_applies", False) else ERP_SEARCH_MAX
+    return low, max(low, high)
+
+
+ERP_SEARCH_MAX = 200.0  # with no cap, the implied premium is still solved within this, in % (a P/E near 0.5x)
 
 
 def forward_pe_params(params):
@@ -2439,4 +2468,17 @@ def premium_warning(values, params):
     if np.isfinite(today) and today <= low + 1e-6:
         notes.append("Today's close needs an even lower premium than the model can solve (the required return "
                      "would fall to the long-run growth rate): what is left shows as market premium.")
+    cap = max(low, float(params["implied_erp_cap"]))
+    if np.isfinite(today) and today >= cap - 1e-6:
+        if params.get("erp_cap_applies", False):
+            notes.append(f"Today's close needs a risk premium above the {cap:g}% cap: the market prices the stock "
+                         "far below what the model's EPS and growth justify (it doubts them). The gap to the fair "
+                         "value is beyond the range the model can measure, not a measured discount.")
+        else:
+            notes.append(f"Today's close implies a risk premium of {today:.1f}%, above {cap:g}%: the market prices "
+                         "the stock far below what the model's EPS and growth justify, so it doubts them (or the "
+                         "data is off). Check the EPS and growth before reading the gap as cheap.")
+    if np.isfinite(used) and used >= cap - 1e-6:
+        notes.append(f"The usual premium itself is {used:.1f}%, above {cap:g}%: for a while now the market has "
+                     "priced this stock far below the model's earnings.")
     return " ".join(notes) or None
