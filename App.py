@@ -3,6 +3,7 @@ import hashlib
 from datetime import date, timedelta
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -56,6 +57,7 @@ from analysis.optimizer import (
 from analysis.chart_fit import fit_y_axes
 from analysis import portfolio
 from analysis import pyramid
+from analysis import trend_lab
 from analysis.economy import (
     ASSETS,
     BENCHMARK as ECONOMY_BENCHMARK,
@@ -3623,11 +3625,12 @@ ECONOMY_TAB = "Economic analysis"
 JOURNAL_TAB = "Trade Journal"
 NEWS_TAB = "News"
 MODEL_TAB = "Valuation Model"
+TREND_LAB_TAB = "Trend Lab"
 FUNDAMENTALS_YEARS = [3, 5, 8, 10]
 NEXT_BENCHMARK = "SPY"
 TAB_NAMES = [NEWS_TAB, "Stock Screener", ECONOMY_TAB, "Market Analysis", "Industry Analysis", FUNDAMENTALS_TAB, MODEL_TAB,
              SUPPLY_CHAIN_TAB,
-             "Backtest", "Portfolio", "Signal Analysis & Trade Plan", "Validate", JOURNAL_TAB]
+             "Backtest", "Portfolio", TREND_LAB_TAB, "Signal Analysis & Trade Plan", "Validate", JOURNAL_TAB]
 SIGNAL_TAB = "Signal Analysis & Trade Plan"
 MOBILE_AGENT = re.compile(r"Mobi|Android|iPhone|iPad|iPod", re.IGNORECASE)
 # Session keys that are actions or display state rather than settings; they are not carried across tab switches.
@@ -9924,6 +9927,447 @@ def local_time(stamp):
         return stamp.strftime("%Y-%m-%d %H:%M UTC")
 
 
+# ============================================================
+# Trend Lab: BOCPD next to SMA and EMA
+# ============================================================
+
+TREND_MODEL = "Trend (daily returns)"
+RANGE_MODEL = "Ranges (price level)"
+TREND_LAB_DEFAULTS = {
+    "lab_ticker": "SPY", "lab_from": date(2000, 1, 1), "lab_check": "Monthly", "lab_cost": 0.1, "lab_cash": True,
+    "lab_model": TREND_MODEL,
+    "lab_lam": 1000, "lab_a0": 3.0, "lab_k0": 1.0, "lab_span": 252, "lab_max_run": 1500, "lab_enter": 0.5,
+    "lab_leave": 0.5, "lab_jump": 20, "lab_view": "All",
+    "lab_r_lam": 60, "lab_r_spread": 5.0, "lab_r_k0": 0.05, "lab_r_a0": 2.0, "lab_r_vol_span": 60,
+    "lab_r_max_run": 300, "lab_r_jump": 5, "lab_r_view": "1y",
+    "lab_sma_fast": 50, "lab_sma_slow": 200, "lab_ema_fast": 50, "lab_ema_slow": 200,
+}
+LAB_COLORS = {"BOCPD": "#d62728", "SMA": "#1f77b4", "EMA": "#2ca02c", "Buy & hold": "#7f7f7f"}
+LAB_SWEEPS = {
+    TREND_MODEL: {
+        "Expected days between changes (λ)": ("lab_lam", [20, 50, 100, 250, 500, 1000, 2500, 5000]),
+        "Prior variance weight (a0)": ("lab_a0", [1.0, 2.0, 3.0, 5.0, 10.0, 20.0]),
+        "Prior days at zero mean (k0)": ("lab_k0", [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0]),
+        "Prior variance span (days)": ("lab_span", [21, 63, 126, 252, 504, 1008]),
+        "Get in at P(up) ≥": ("lab_enter", [0.5, 0.55, 0.6, 0.65, 0.7, 0.8]),
+        "Get out at P(up) <": ("lab_leave", [0.2, 0.3, 0.4, 0.45, 0.5]),
+        "Check signals": ("lab_check", list(trend_lab.CHECK_CHOICES)),
+    },
+    RANGE_MODEL: {
+        "Expected days between changes (λ)": ("lab_r_lam", [10, 20, 40, 60, 120, 250, 500]),
+        "Prior spread (x daily variance)": ("lab_r_spread", [1.0, 2.0, 5.0, 10.0, 20.0, 50.0]),
+        "Prior days at the start price (k0)": ("lab_r_k0", [0.01, 0.05, 0.2, 1.0, 5.0]),
+        "New range after a start jump of (days)": ("lab_r_jump", [1, 3, 5, 10, 20]),
+        "Check signals": ("lab_check", list(trend_lab.CHECK_CHOICES)),
+    },
+}
+LAB_MA_SWEEP = [20, 50, 100, 150, 200, 250, 300]
+LAB_VIEWS = {"6m": 0.5, "1y": 1, "2y": 2, "5y": 5, "10y": 10, "All": None}
+
+
+@st.cache_data(ttl=21600, show_spinner=False, max_entries=64)
+def lab_trend_run(close, lam, a0, k0, span, max_run, jump, keep_from):
+    return trend_lab.bocpd_trend(close.pct_change(fill_method=None), lam, a0, k0, span, max_run, jump,
+                                 keep_from=keep_from, heat_max_run=max_run)
+
+
+@st.cache_data(ttl=21600, show_spinner=False, max_entries=64)
+def lab_range_run(close, lam, spread, k0, a0, vol_span, max_run, jump, keep_from):
+    return trend_lab.bocpd_ranges(close, lam, spread, k0, a0, vol_span, max_run, jump, keep_from=keep_from,
+                                  heat_max_run=max_run)
+
+
+def lab_settings():
+    """Current Trend Lab settings as a plain dict (session values, defaults where unset)."""
+
+    return {key: st.session_state.get(key, value) for key, value in TREND_LAB_DEFAULTS.items()}
+
+
+def lab_heat_from(close, s, start):
+    """First day of the run-length heat map: where the chart opens, so a short view gets one column a day."""
+
+    years = LAB_VIEWS.get(s["lab_view"] if s["lab_model"] == TREND_MODEL else s["lab_r_view"])
+    if years is None:
+        return start
+    return max(start, close.index[-1] - pd.DateOffset(months=int(years * 12)))
+
+
+def lab_bocpd(close, s, keep_from):
+    """(BOCPD run, held series) for settings ``s``; ``keep_from`` = first day of the heat map."""
+
+    check = trend_lab.CHECK_CHOICES[s["lab_check"]]
+    if s["lab_model"] == TREND_MODEL:
+        run = lab_trend_run(close, int(s["lab_lam"]), float(s["lab_a0"]), float(s["lab_k0"]), int(s["lab_span"]),
+                            int(s["lab_max_run"]), int(s["lab_jump"]), keep_from)
+        held = trend_lab.hold_with_bands(run.daily["p_up"], float(s["lab_enter"]),
+                                         min(float(s["lab_leave"]), float(s["lab_enter"])), check)
+    else:
+        run = lab_range_run(close, int(s["lab_r_lam"]), float(s["lab_r_spread"]), float(s["lab_r_k0"]),
+                            float(s["lab_r_a0"]), int(s["lab_r_vol_span"]), int(s["lab_r_max_run"]),
+                            int(s["lab_r_jump"]), keep_from)
+        held = trend_lab.range_breakout_signal(close, run.daily, check)
+    return run, held
+
+
+def lab_averages(close, s):
+    check = trend_lab.CHECK_CHOICES[s["lab_check"]]
+    return {kind: trend_lab.average_signal(close, int(s[f"lab_{kind.lower()}_fast"]),
+                                           int(s[f"lab_{kind.lower()}_slow"]), kind, check)
+            for kind in ("SMA", "EMA")}
+
+
+def lab_ma_name(s, kind):
+    fast, slow = int(s[f"lab_{kind.lower()}_fast"]), int(s[f"lab_{kind.lower()}_slow"])
+    return f"{kind} close > {slow}" if fast <= 1 else f"{kind} {fast} > {slow}"
+
+
+def lab_results(close, helds, cash, start, cost):
+    """{name: (returns, held)} from ``start``, for every method."""
+
+    out = {}
+    for name, held in helds.items():
+        returns = trend_lab.strategy_returns(close, held.fillna(0.0), cost, cash).loc[start:]
+        if len(returns):
+            returns.iloc[0] = 0.0
+        out[name] = (returns, held.reindex(returns.index).fillna(0.0))
+    return out
+
+
+def lab_stats_table(results):
+    rows = []
+    for name, (returns, held) in results.items():
+        row = trend_lab.summary(returns, held)
+        if row:
+            rows.append({"Method": name, **row, "Held now": "In" if held.iloc[-1] > 0 else "Out"})
+    return pd.DataFrame(rows)
+
+
+LAB_TABLE_FORMATS = {"Return %/yr": "{:.1f}", "Max drawdown %": "{:.1f}", "Return / max drawdown": "{:.2f}",
+                     "Sharpe": "{:.2f}", "Time held %": "{:.0f}", "Switches/yr": "{:.1f}", "Growth of 100": "{:,.0f}"}
+
+
+def lab_settings_panels():
+    for key, value in TREND_LAB_DEFAULTS.items():
+        st.session_state.setdefault(key, value)
+    with settings_panel("Trend Lab"):
+        st.text_input("Ticker", key="lab_ticker", help="Yahoo Finance symbol. Prices include dividends.")
+        st.date_input("Test from", key="lab_from", min_value=date(1950, 1, 1),
+                      help="The methods use all the history before this date to warm up; results start here.")
+        st.selectbox("Check signals", list(trend_lab.CHECK_CHOICES), key="lab_check",
+                     help="Every method is read only at this close (last trading day of the week or month) and "
+                          "traded at the next close. In the study, BOCPD read daily whipsawed; read monthly it helped.")
+        st.number_input("Trading cost % of each switch", 0.0, 1.0, step=0.05, key="lab_cost")
+        st.toggle("Cash earns the T-bill rate", key="lab_cash")
+    with settings_panel("BOCPD"):
+        st.radio("Model", [TREND_MODEL, RANGE_MODEL], key="lab_model",
+                 help="Trend: is the average daily return since the last change above 0? Ranges: price holding "
+                      "around a level; buy a close above the last range's high, sell a close below its low.")
+        if st.session_state["lab_model"] == TREND_MODEL:
+            slider_with_input("Expected days between changes (λ)", 10, 5000, TREND_LAB_DEFAULTS["lab_lam"], step=10,
+                              key="lab_lam", help="Hazard = 1/λ, the chance of a change on any day. Higher = "
+                                                  "fewer, later changes; 1000 was picked on the S&P 1955-99.")
+            slider_with_input("Prior variance weight (a0)", 0.5, 30.0, TREND_LAB_DEFAULTS["lab_a0"], step=0.5,
+                              key="lab_a0", help="How many half-days of evidence the starting variance guess is "
+                                                 "worth. Higher = a new run trusts the long-run volatility longer.")
+            slider_with_input("Prior days at zero mean (k0)", 0.1, 50.0, TREND_LAB_DEFAULTS["lab_k0"], step=0.1,
+                              key="lab_k0", help="Each new run starts as if it had seen k0 days of 0% return. "
+                                                 "Higher = slower to call a new up or down trend.")
+            slider_with_input("Prior variance span (days)", 10, 1000, TREND_LAB_DEFAULTS["lab_span"], step=1,
+                              key="lab_span", help="EWMA span of squared returns that sets each new run's starting "
+                                                   "variance (known up to the day before).")
+            slider_with_input("Longest run kept (days)", 100, 3000, TREND_LAB_DEFAULTS["lab_max_run"], step=50,
+                              key="lab_max_run", help="Run lengths past this are folded into the last one.")
+            slider_with_input("Get in at P(up) ≥", 0.5, 0.95, TREND_LAB_DEFAULTS["lab_enter"], step=0.01,
+                              key="lab_enter")
+            slider_with_input("Get out at P(up) <", 0.05, 0.5, TREND_LAB_DEFAULTS["lab_leave"], step=0.01,
+                              key="lab_leave", help="Below the get-in level, the gap is a band that cuts whipsaws.")
+            slider_with_input("Change mark after a start jump of (days)", 1, 120, TREND_LAB_DEFAULTS["lab_jump"],
+                              key="lab_jump", help="Only for the change marks on the chart: a mark when the most "
+                                                   "likely start of the current run moves this many days later.")
+            st.select_slider("Chart opens on the last", list(LAB_VIEWS), key="lab_view",
+                             help="Zoom out or in on the chart itself too; this is where it opens.")
+        else:
+            slider_with_input("Expected days between changes (λ)", 5, 1000, TREND_LAB_DEFAULTS["lab_r_lam"], step=5,
+                              key="lab_r_lam", help="Hazard = 1/λ. In the study 60 and 250 gave similar ranges.")
+            slider_with_input("Prior spread (x daily variance)", 0.5, 100.0, TREND_LAB_DEFAULTS["lab_r_spread"],
+                              step=0.5, key="lab_r_spread",
+                              help="A new range's expected spread around its level, in multiples of the 60-day "
+                                   "EWMA daily variance. Higher = wider ranges that last longer.")
+            slider_with_input("Prior days at the start price (k0)", 0.01, 10.0, TREND_LAB_DEFAULTS["lab_r_k0"],
+                              step=0.01, key="lab_r_k0",
+                              help="How firmly a new range's level is tied to the price it starts at.")
+            slider_with_input("Prior variance weight (a0)", 0.5, 20.0, TREND_LAB_DEFAULTS["lab_r_a0"], step=0.5,
+                              key="lab_r_a0")
+            slider_with_input("Volatility span (days)", 10, 250, TREND_LAB_DEFAULTS["lab_r_vol_span"], step=5,
+                              key="lab_r_vol_span")
+            slider_with_input("Longest range kept (days)", 50, 1500, TREND_LAB_DEFAULTS["lab_r_max_run"], step=10,
+                              key="lab_r_max_run")
+            slider_with_input("New range after a start jump of (days)", 1, 60, TREND_LAB_DEFAULTS["lab_r_jump"],
+                              key="lab_r_jump", help="A new range counts only when the most likely start of the "
+                                                     "current range moves more than this many days later.")
+            st.select_slider("Chart opens on the last", list(LAB_VIEWS), key="lab_r_view",
+                             help="Ranges last a few weeks, so the chart opens on a short span; zoom out on the "
+                                  "chart to see more.")
+    with settings_panel("SMA and EMA"):
+        for kind in ("SMA", "EMA"):
+            left, right = st.columns(2)
+            left.number_input(f"{kind} fast (1 = close)", 1, 400, step=1, key=f"lab_{kind.lower()}_fast")
+            right.number_input(f"{kind} slow", 2, 500, step=1, key=f"lab_{kind.lower()}_slow")
+        caption("Held while the fast line is above the slow line, read on the same days as BOCPD.")
+
+
+def lab_figure(close, run, s, results, start, ticker):
+    """Price, run-length heat map, signal, holdings, growth and drawdown, each with its legend under it."""
+
+    trend = s["lab_model"] == TREND_MODEL
+    shown = close.loc[start:]
+    daily = run.daily.loc[start:]
+    titles = (f"{ticker} (log scale)", "Run length: days since the last change (darker = likelier)",
+              "P(up): chance the run's mean return is above 0" if trend else
+              f"Chance of a change in the last {trend_lab.RECENT_DAYS} days",
+              "Held (1) or out (0)", "Growth of 100 (log scale)", "Drawdown from the high %")
+    heights = [0.26, 0.18, 0.13, 0.1, 0.19, 0.14]
+    rows = len(heights)
+    height = 1350
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, row_heights=heights, vertical_spacing=0.045,
+                        subplot_titles=titles)
+    fig.add_trace(go.Scatter(x=shown.index, y=shown, name=ticker, line=dict(color="#222", width=1.3)), 1, 1)
+    for kind in ("SMA", "EMA"):
+        for which, dash in (("fast", "dot"), ("slow", "solid")):
+            days = int(s[f"lab_{kind.lower()}_{which}"])
+            if days <= 1:
+                continue
+            line = trend_lab.moving_average(close, days, kind).loc[start:]
+            fig.add_trace(go.Scatter(x=line.index, y=line, name=f"{kind} {days}",
+                                     line=dict(color=LAB_COLORS[kind], width=1, dash=dash)), 1, 1)
+    shapes = []
+    if trend:
+        marks = daily.index[daily["change"]]
+        fig.add_trace(go.Scatter(x=marks, y=shown.reindex(marks), mode="markers", name="BOCPD change found",
+                                 marker=dict(symbol="diamond", size=7, color=LAB_COLORS["BOCPD"])), 1, 1)
+        # Where each found change says the new run began.
+        begun = daily.loc[daily["change"], "run_start"]
+        fig.add_trace(go.Scatter(x=begun, y=shown.reindex(begun), mode="markers", name="... run began here",
+                                 marker=dict(symbol="circle-open", size=8, color=LAB_COLORS["BOCPD"])), 1, 1)
+    else:
+        ranges = run.ranges
+        ranges = ranges[ranges["end"] >= shown.index[0]]
+        for row in ranges.itertuples():
+            shapes.append(dict(type="rect", xref="x", yref="y", x0=max(row.start, shown.index[0]), x1=row.end,
+                               y0=row.low, y1=row.high, line=dict(width=0.6, color="rgba(214,39,40,0.6)"),
+                               fillcolor="rgba(214,39,40,0.07)", layer="below"))
+        for column, name, dash in (("resistance", "Last range high", "dash"), ("support", "Last range low", "dot")):
+            fig.add_trace(go.Scatter(x=daily.index, y=daily[column], name=name, line_shape="hv",
+                                     line=dict(color=LAB_COLORS["BOCPD"], width=1, dash=dash)), 1, 1)
+        fig.add_trace(go.Scatter(x=daily.index, y=daily["level"], name="Range level (model)",
+                                 line=dict(color="#ff7f0e", width=1)), 1, 1)
+    # Run-length posterior as a heat map: log10 of the probability, run lengths binned.
+    if run.heat.size:
+        keep = run.heat_days >= shown.index[0]
+        heat = run.heat[:, keep]
+        runs = (np.arange(heat.shape[0]) + 0.5) * run.heat_bin
+        fig.add_trace(go.Heatmap(x=run.heat_days[keep], y=runs, z=np.log10(np.maximum(heat, 1e-6)), zmin=-4, zmax=0,
+                                 colorscale="Greys", showscale=False, name="Run-length probability",
+                                 customdata=heat, hovertemplate="run %{y:.0f}d: %{customdata:.1%}<extra></extra>"),
+                      2, 1)
+    fig.add_trace(go.Scatter(x=daily.index, y=daily["map_run"], name="Most likely run length",
+                             line=dict(color=LAB_COLORS["BOCPD"], width=1.2)), 2, 1)
+    fig.add_trace(go.Scatter(x=daily.index, y=daily["expected_run"], name="Average run length",
+                             line=dict(color="#ff7f0e", width=1, dash="dot")), 2, 1)
+    longest = int(s["lab_max_run"] if trend else s["lab_r_max_run"])
+    typical = float(daily["map_run"].quantile(0.99)) if daily["map_run"].notna().any() else longest
+    fig.update_yaxes(range=[0, min(longest, max(60.0, 1.3 * typical))], row=2, col=1)
+    if trend:
+        fig.add_trace(go.Scatter(x=daily.index, y=daily["p_up"], name="P(up)",
+                                 line=dict(color=LAB_COLORS["BOCPD"], width=1.3)), 3, 1)
+        for level, label in ((float(s["lab_enter"]), "get in"), (min(float(s["lab_leave"]), float(s["lab_enter"])),
+                                                                  "get out")):
+            fig.add_trace(go.Scatter(x=[daily.index[0], daily.index[-1]], y=[level, level], mode="lines",
+                                     name=f"{label} {level:.2f}", line=dict(color="#555", width=1, dash="dash")), 3, 1)
+        fig.update_yaxes(range=[0, 1], row=3, col=1)
+    else:
+        fig.add_trace(go.Scatter(x=daily.index, y=daily["p_recent"], name="P(change in last 20 days)",
+                                 line=dict(color=LAB_COLORS["BOCPD"], width=1.3)), 3, 1)
+        fig.update_yaxes(range=[0, 1], row=3, col=1)
+    for offset, (name, (returns, held)) in enumerate(reversed([kv for kv in results.items()
+                                                                if kv[0] != "Buy & hold"])):
+        color = LAB_COLORS[name.split()[0]] if name.split()[0] in LAB_COLORS else "#555"
+        fig.add_trace(go.Scatter(x=held.index, y=held * 0.8 + offset, name=name, line_shape="hv",
+                                 line=dict(color=color, width=1.3), customdata=held,
+                                 hovertemplate="%{customdata:.0f}"), 4, 1)
+    fig.update_yaxes(range=[-0.1, 2.9], showticklabels=False, row=4, col=1)
+    for name, (returns, _) in results.items():
+        color = LAB_COLORS[name.split()[0]] if name.split()[0] in LAB_COLORS else LAB_COLORS["Buy & hold"]
+        equity = (1 + returns).cumprod() * 100
+        fig.add_trace(go.Scatter(x=equity.index, y=equity, name=name, line=dict(color=color, width=1.5)), 5, 1)
+        fig.add_trace(go.Scatter(x=returns.index, y=trend_lab.drawdown(returns) * 100, name=name, showlegend=False,
+                                 line=dict(color=color, width=1)), 6, 1)
+    fig.update_yaxes(type="log", row=1, col=1)
+    fig.update_yaxes(type="log", row=5, col=1)
+    fig.update_layout(height=height, hovermode="x unified", margin=dict(t=40, b=10), shapes=shapes)
+    years = LAB_VIEWS.get(s["lab_view"] if trend else s["lab_r_view"])
+    if years is not None:
+        opens = max(shown.index[-1] - pd.DateOffset(months=int(years * 12)), shown.index[0])
+        fig.update_xaxes(range=[opens, shown.index[-1] + pd.Timedelta(days=3)])
+    legends_under_panels(fig, rows, height)
+    return fig
+
+
+def lab_equations(close, run, s, ticker):
+    """The update rule written out, with the ticker's numbers at the last close."""
+
+    last = run.daily.iloc[-1]
+    day = run.daily.index[-1]
+    if s["lab_model"] == TREND_MODEL:
+        lam, a0, k0 = int(s["lab_lam"]), float(s["lab_a0"]), float(s["lab_k0"])
+        prior_sd = math.sqrt(float(run.prior_var.iloc[-1])) * 100
+        st.markdown(as_points(
+            f"Each day's return x is treated as drawn from a Normal with a mean μ and variance σ² that stay fixed "
+            f"until a change. The model keeps a probability for every possible run length r (days since the last "
+            f"change). Each day it scores how well each run's past predicts today's return, then grows every run by "
+            f"one day or restarts at 0."))
+        st.latex(r"h = \frac{1}{\lambda} = \frac{1}{%d} = %.4f" % (lam, 1 / lam))
+        st.latex(r"P(r_t = r+1) \propto P(r_{t-1} = r)\,\pi_r(x_t)\,(1-h) \qquad "
+                 r"P(r_t = 0) \propto \sum_r P(r_{t-1} = r)\,\pi_r(x_t)\,h")
+        st.latex(r"\pi_r(x) = \text{Student-}t\Big(x;\ \nu = 2a_r,\ m_r,\ \tfrac{b_r (k_r+1)}{a_r k_r}\Big)")
+        st.latex(r"\text{new run: } m_0 = 0,\ k_0 = %.2g,\ a_0 = %.2g,\ b_0 = a_0 \cdot \text{EWMA}_{%d}(x^2) "
+                 r"= %.2g \times (%.2f\%%)^2" % (k0, a0, int(s["lab_span"]), a0, prior_sd))
+        st.latex(r"\text{each day: } m \leftarrow \frac{k m + x}{k+1},\ k \leftarrow k+1,\ a \leftarrow a + \tfrac12,"
+                 r"\ b \leftarrow b + \frac{k (x-m)^2}{2(k+1)}")
+        st.latex(r"P(\text{up}) = \sum_r P(r_t = r)\ \Phi\!\Big(\frac{m_r}{\text{sd}(\mu \mid r)}\Big) = %.3f"
+                 % last["p_up"])
+        caption(f"{ticker} at the close of {day:%d %b %Y}: most likely run length {last['map_run']:.0f} days "
+                f"(began {last['run_start']:%d %b %Y}), average run length {last['expected_run']:.0f} days, mean "
+                f"return of the run {last['mean_pct_yr']:+.1f}% a year, P(up) {last['p_up']:.2f}.")
+    else:
+        lam = int(s["lab_r_lam"])
+        st.markdown(as_points(
+            "Each day's log price is treated as drawn from a Normal around a level that stays fixed until a change "
+            "(a trading range). The run-length update is the same as the trend model, with log price in place of "
+            "the return. A new range's level starts at that day's price."))
+        st.latex(r"h = \frac{1}{\lambda} = \frac{1}{%d} = %.4f" % (lam, 1 / lam))
+        st.latex(r"\text{new range: } m_0 = \log P_t,\ k_0 = %.2g,\ a_0 = %.2g,\ b_0 = a_0 \cdot %.2g \cdot "
+                 r"\text{EWMA}_{%d}(\sigma^2_{day}) = %.3g"
+                 % (float(s["lab_r_k0"]), float(s["lab_r_a0"]), float(s["lab_r_spread"]), int(s["lab_r_vol_span"]),
+                    float(s["lab_r_a0"]) * float(run.prior_var.iloc[-1])))
+        st.latex(r"\text{new range counted when } t - \arg\max_r P(r_t = r) > \text{start} + %d"
+                 % int(s["lab_r_jump"]))
+        res, sup = last["resistance"], last["support"]
+        caption(f"{ticker} at the close of {day:%d %b %Y}: this range began {last['run_start']:%d %b %Y}, level "
+                f"{last['level']:,.2f}; the last finished range's high {res:,.2f} and low {sup:,.2f}.")
+
+
+def lab_sweep(close, s, keep_from, start, cash, cost, label):
+    """Results of BOCPD (or SMA/EMA) as one setting takes each of a list of values."""
+
+    rows = []
+    if label in ("SMA slow period", "EMA slow period"):
+        kind = label.split()[0]
+        check = trend_lab.CHECK_CHOICES[s["lab_check"]]
+        fast = int(s[f"lab_{kind.lower()}_fast"])
+        for slow in LAB_MA_SWEEP:
+            if slow <= fast:
+                continue
+            held = trend_lab.average_signal(close, fast, slow, kind, check)
+            (returns, held_shown), = lab_results(close, {kind: held}, cash, start, cost).values()
+            rows.append({"Value": slow, **trend_lab.summary(returns, held_shown)})
+        return pd.DataFrame(rows)
+    key, values = LAB_SWEEPS[s["lab_model"]][label]
+    progress = st.progress(0.0, text=f"Running BOCPD for each {label}...")
+    for n, value in enumerate(values):
+        trial = {**s, key: value}
+        _, held = lab_bocpd(close, trial, keep_from)
+        (returns, held_shown), = lab_results(close, {"BOCPD": held}, cash, start, cost).values()
+        rows.append({"Value": value, **trend_lab.summary(returns, held_shown)})
+        progress.progress((n + 1) / len(values))
+    progress.empty()
+    return pd.DataFrame(rows)
+
+
+def lab_sweep_figure(table, label, current):
+    fig = make_subplots(rows=1, cols=2, subplot_titles=("Return %/yr", "Max drawdown %"))
+    x = table["Value"].astype(str)
+    for col, column in ((1, "Return %/yr"), (2, "Max drawdown %")):
+        colors = ["#d62728" if str(v) == str(current) else "#1f77b4" for v in table["Value"]]
+        fig.add_trace(go.Bar(x=x, y=table[column], marker_color=colors, name=column, showlegend=False,
+                             hovertemplate=f"{label} %{{x}}: %{{y:.1f}}<extra></extra>"), 1, col)
+    fig.update_xaxes(type="category", title_text=label)
+    fig.update_layout(height=320, margin=dict(t=40, b=10), dragmode=False)
+    return fig
+
+
+def render_trend_lab():
+    """See how BOCPD finds changes, what its settings do, and how it trades next to SMA and EMA lines."""
+
+    lab_settings_panels()
+    s = lab_settings()
+    ticker = (s["lab_ticker"] or "SPY").strip().upper() or "SPY"
+    caption("Bayesian Online Changepoint Detection (BOCPD) asks each day how long ago the price's behaviour last "
+            "changed, and lets the data since then decide the trend. Here it runs next to simple (SMA) and "
+            "exponential (EMA) moving-average rules on one ticker, all read on the same days. Change a setting in "
+            "the sidebar to see the run lengths, the signal and the results move. Past results, not a forecast or a "
+            "recommendation.")
+    with st.spinner("Loading prices..."):
+        closes = load_asset_closes((ticker,))
+    close = closes[ticker].dropna() if ticker in closes else pd.Series(dtype=float)
+    if len(close) < 300:
+        st.warning(f"Not enough prices for {ticker} (need over a year). Check the Yahoo Finance symbol.")
+        return
+    start = max(pd.Timestamp(s["lab_from"]), close.index[0] + pd.Timedelta(days=400))
+    start = close.index[close.index.searchsorted(start)] if start <= close.index[-1] else close.index[-300]
+    keep_from = lab_heat_from(close, s, start)
+    cash, cash_note = portfolio_cash_returns(close.index) if s["lab_cash"] else (pd.Series(0.0, index=close.index),
+                                                                                  "Cash earns 0%.")
+    cost = float(s["lab_cost"])
+    with st.spinner("Running BOCPD..."):
+        run, held = lab_bocpd(close, s, keep_from)
+    averages = lab_averages(close, s)
+    method = "BOCPD trend" if s["lab_model"] == TREND_MODEL else "BOCPD range breakout"
+    helds = {method: held, lab_ma_name(s, "SMA"): averages["SMA"], lab_ma_name(s, "EMA"): averages["EMA"],
+             "Buy & hold": pd.Series(1.0, index=close.index)}
+    results = lab_results(close, helds, cash, start, cost)
+    first = results[method][0].index[0]
+
+    st.subheader("Result")
+    table = lab_stats_table(results)
+    st.dataframe(table.style.format(LAB_TABLE_FORMATS, na_rep="-"), hide_index=True, width="stretch",
+                 column_config={"Method": st.column_config.TextColumn("Method", pinned=True, width="medium")})
+    caption(f"{first:%d %b %Y} to {close.index[-1]:%d %b %Y}, read {s['lab_check'].lower()} and traded at the next "
+            f"close, {cost:g}% per switch. {cash_note or 'Cash earns the 3-month T-bill.'}")
+    show_chart(lab_figure(close, run, s, results, first, ticker), width="stretch", key="lab_main_chart")
+    if s["lab_model"] == TREND_MODEL:
+        caption("Diamonds mark the day BOCPD became sure enough of a change; the open circle before each is the day "
+                "it says the new run began, so the gap is how late it noticed. The heat map shows every run length's "
+                "probability each day: a dark line climbing at 45° is a run growing, a drop to the bottom is a "
+                "change.")
+    else:
+        caption("Boxes are the ranges the model found (highest and lowest close of each). The strategy buys a "
+                "close above the last finished range's high and sells a close below its low. Ranges use closes "
+                "only, not intraday highs and lows as in the 16 Dec study.")
+
+    st.subheader("How it works, with today's numbers")
+    lab_equations(close, run, s, ticker)
+
+    st.subheader("Effect of one setting")
+    labels = list(LAB_SWEEPS[s["lab_model"]]) + ["SMA slow period", "EMA slow period"]
+    label = st.selectbox("Setting to vary", labels, key="lab_sweep_setting")
+    if st.toggle("Run with each value", key="lab_sweep_btn",
+                 help="Re-runs the test once for each value; everything else stays as set."):
+        sweep = lab_sweep(close, s, keep_from, first, cash, cost, label)
+        if sweep.empty:
+            st.info("No values to try with these settings.")
+        else:
+            if label.endswith("slow period"):
+                current = int(s[f"lab_{label.split()[0].lower()}_slow"])
+            else:
+                current = s[LAB_SWEEPS[s["lab_model"]][label][0]]
+            show_chart(lab_sweep_figure(sweep, label, current), width="stretch", key="lab_sweep_chart")
+            st.dataframe(sweep.rename(columns={"Value": label}).style.format(LAB_TABLE_FORMATS, na_rep="-"),
+                         hide_index=True, width="stretch")
+            caption("Red is the value now set. A setting whose neighbours give similar results is more trustworthy "
+                    "than one lone peak, which is more likely luck.")
+
+
 def render_saved_settings_box():
     """Says where the settings are kept and when they were last saved, with buttons to go back or reset."""
 
@@ -10007,6 +10451,8 @@ def render_tab(label, main_index_prices):
         render_trade_journal()
     elif label == PORTFOLIO_TAB:
         render_portfolio()
+    elif label == TREND_LAB_TAB:
+        render_trend_lab()
     else:
         strategy = strategy_settings(label)
         if strategy is None:
