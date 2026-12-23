@@ -109,7 +109,7 @@ def test_app_runs_both_tabs(offline):
     app = start_app()
     assert [tab.label for tab in app.tabs] == ["News", "Stock Screener", "Economic analysis", "Market Analysis",
                                                "Industry Analysis", "Stock Fundamentals", "Valuation Model",
-                                               "Semicon Supply Chain", "Backtest", "Portfolio",
+                                               "Semicon Supply Chain", "Backtest", "Portfolio", "Trend Lab",
                                                "Signal Analysis & Trade Plan", "Validate", "Trade Journal"]
     open_tab(app, "Signal Analysis & Trade Plan")
     next(box for box in app.selectbox if box.label == "Signal rule").select("Breakout (new high/low on volume)")
@@ -1232,3 +1232,15 @@ def test_portfolio_tab(offline):
     assert not app.exception, app.exception
     shown = " ".join(element.value for element in app.markdown)
     assert "Optimization: tuned to" in shown and "Walk-forward" in shown
+
+
+def test_trend_lab_tab(offline):
+    app = start_app()
+    open_tab(app, "Trend Lab")
+    assert any("BOCPD" in str(row) for row in app.dataframe[0].value["Method"])
+    app.session_state["lab_sweep_btn"] = True
+    open_tab(app, "Trend Lab")
+    assert len(app.dataframe) == 2
+    app.session_state["lab_model"] = "Ranges (price level)"
+    open_tab(app, "Trend Lab")
+    assert "BOCPD range breakout" in list(app.dataframe[0].value["Method"])
