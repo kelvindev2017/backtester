@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from analysis.owner_value import (expected_return, filing_states, current_shares, implied_growth, known_row, multiple,
-                                  owner_earnings, owner_params, required_return, trailing_year, value_history,
+                                  owner_earnings, owner_params, required_return, statement_states, trailing_year, value_history,
                                   value_inputs, value_point, zone)
 
 STEADY = {"ov_inflation": 0.0, "ov_equity_premium": 6.0, "ov_min_return": 0.0}
@@ -117,6 +117,52 @@ def test_owner_earnings_take_off_what_replacing_the_assets_costs_today():
 def test_upkeep_is_never_more_than_the_company_spends():
     row = owner_earnings(filing_states(company(growth=1.0, capex=0.03))).iloc[-1]
     assert row["upkeep"] == pytest.approx(30e6)
+
+
+def test_spending_far_below_the_wear_is_taken_as_a_reading_fault():
+    row = owner_earnings(filing_states(company(growth=1.0, capex=0.004))).iloc[-1]
+    assert row["upkeep"] == pytest.approx(40e6 * 1.025 ** 5)
+
+
+def test_drilling_counts_as_capital_spending():
+    facts = company(growth=1.0, capex=0.01)
+    gaap = facts["facts"]["us-gaap"]
+    gaap["PaymentsToExploreAndDevelopOilAndGasProperties"] = {"units": {"USD": [
+        {**r, "val": r["val"] * 9} for r in gaap["PaymentsToAcquirePropertyPlantAndEquipment"]["units"]["USD"]]}}
+    assert owner_earnings(filing_states(facts))["capex"].iloc[-1] == pytest.approx(100e6)
+
+
+def test_debt_lifts_the_owners_return_but_only_up_to_half_the_capital():
+    facts = company(growth=1.0, capex=0.10)
+    plain = owner_earnings(filing_states(facts)).iloc[-1]
+    assert plain["roic"] == pytest.approx(plain["owner_earnings"] / 400e6 * 100)  # plant 300 + receivables 100
+    for debt, capital in [(0.10, 300e6), (3.0, 200e6)]:
+        rows = [{**r, "val": r["val"] / 0.30 * debt} for r in facts["facts"]["us-gaap"]["PropertyPlantAndEquipmentNet"]["units"]["USD"]]
+        facts["facts"]["us-gaap"]["LongTermDebt"] = {"units": {"USD": rows}}
+        assert owner_earnings(filing_states(facts))["capital"].iloc[-1] == pytest.approx(capital)
+
+
+def test_a_missing_share_count_comes_from_earnings_per_share():
+    facts = company()
+    gaap = facts["facts"]["us-gaap"]
+    gaap["EarningsPerShareDiluted"] = {"units": {"USD/shares": [
+        {**r, "val": r["val"] / 100e6} for r in gaap["NetIncomeLoss"]["units"]["USD"]]}}
+    del gaap["WeightedAverageNumberOfDilutedSharesOutstanding"]
+    assert filing_states(facts)["Shares"].iloc[-1] == pytest.approx(100e6)
+
+
+def test_yearly_statements_give_the_same_table():
+    years = pd.to_datetime(["2025-12-31", "2024-12-31", "2023-12-31", "2022-12-31"])
+    frame = lambda rows: pd.DataFrame(rows, index=years).T
+    income = frame({"Net Income": [13., 12, 11, 10], "Total Revenue": [130., 120, 110, 100], "Gross Profit": [65., 60, 55, 50]})
+    cash = frame({"Depreciation And Amortization": [5.] * 4, "Capital Expenditure": [-6.] * 4})
+    balance = frame({"Net PPE": [40.] * 4, "Accumulated Depreciation": [-25.] * 4, "Accounts Receivable": [10.] * 4})
+    states = statement_states(income, cash, balance, 0.5, 10)
+    assert states["Revenue"].tolist() == [50, 55, 60, 65] and states.index[-1] == pd.Timestamp("2026-03-31")
+    inputs = value_inputs(states)
+    inputs["shares"] = states["Shares"]
+    values = value_point(inputs.iloc[-1], 4.0)
+    assert 0 < values["bear"] < values["base"] < values["bull"]
 
 
 def test_higher_inflation_costs_a_company_with_old_assets_more():

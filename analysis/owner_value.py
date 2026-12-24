@@ -55,8 +55,10 @@ FLOWS = {
     "Amortization": ["AmortizationOfIntangibleAssets", "AmortizationOfAcquiredIntangibleAssets"],
     "CapEx": ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets",
               "PaymentsForAdditionsToPropertyPlantAndEquipment", "PaymentsToAcquireOtherPropertyPlantAndEquipment"],
+    # Oil and gas producers report drilling apart from other plant; it is added to CapEx.
+    "Drilling": ["PaymentsToExploreAndDevelopOilAndGasProperties", "PaymentsToAcquireOilAndGasPropertyAndEquipment",
+                 "PaymentsToAcquireOilAndGasProperty"],
     "Impairment": ["GoodwillImpairmentLoss", "GoodwillAndIntangibleAssetImpairment"],
-    "Interest": ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt", "InterestAndDebtExpense"],
     "Gross_Profit": ["GrossProfit"],
     "Cost": ["CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfGoodsSold"],
 }
@@ -73,6 +75,7 @@ BALANCES = {
     "Debt": ["DebtLongtermAndShorttermCombinedAmount", "LongTermDebt", "LongTermDebtNoncurrent"],
 }
 SHARES = ["WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfSharesOutstandingBasic"]
+EPS = ["EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted", "EarningsPerShareBasic"]
 FORMS = {"10-Q", "10-K", "10-Q/A", "10-K/A", "10-KT", "10-QT"}
 FIELDS = [*FLOWS, *BALANCES, "Shares"]
 
@@ -144,7 +147,8 @@ def filing_states(company_facts):
     from the figures filed by that date only. Columns: Period_End, FIELDS."""
 
     filed_on = {}
-    for group, unit in [(FLOWS, "USD"), (BALANCES, "USD"), ({"Shares": SHARES}, "shares")]:
+    for group, unit in [(FLOWS, "USD"), (BALANCES, "USD"), ({"Shares": SHARES}, "shares"),
+                        ({"EPS": EPS}, "USD/shares")]:
         for field, tags in group.items():
             for tag in tags:
                 for filed, start, end, value in _entries(company_facts, tag, unit, group is not BALANCES):
@@ -168,6 +172,29 @@ def filing_states(company_facts):
     return pd.DataFrame.from_dict(rows, orient="index").sort_index()
 
 
+def _shares(known, end):
+    """Diluted shares of the period ending ``end``: as reported, else net income / earnings per share, else the last
+    count of the half year before."""
+
+    for tag in SHARES:
+        # The shortest period ending there: a quarter's average is closer to today's count than a year's.
+        dated = [((e - s).days, value) for (s, e), value in known.get(("Shares", tag), {}).items()
+                 if _near(e, end) and value > 0]
+        if dated:
+            return min(dated)[1]
+    for tag in EPS:
+        for (s, e), eps in sorted(known.get(("EPS", tag), {}).items(), key=lambda item: item[0][0], reverse=True):
+            income = [known[("Net_Income", t)][(s, e)] for t in FLOWS["Net_Income"] if (s, e) in known.get(("Net_Income", t), {})]
+            if e == end and abs(eps) >= 0.05 and income and income[0] / eps > 0:
+                return income[0] / eps
+    for tag in SHARES:
+        dated = [(e, value) for (s, e), value in known.get(("Shares", tag), {}).items()
+                 if 0 <= (end - e).days <= 200 and (e - s).days <= 100 and value > 0]
+        if dated:
+            return max(dated)[1]
+    return np.nan
+
+
 def _state(known, end):
     state = {}
     for field, tags in FLOWS.items():
@@ -189,14 +216,7 @@ def _state(known, end):
             if dated:
                 state[field] = max(dated)[1]
                 break
-    state["Shares"] = np.nan
-    for tag in SHARES:
-        # The shortest period ending there: a quarter's average is closer to today's count than a year's.
-        dated = [((e - s).days, value) for (s, e), value in known.get(("Shares", tag), {}).items()
-                 if _near(e, end) and value > 0]
-        if dated:
-            state["Shares"] = min(dated)[1]
-            break
+    state["Shares"] = _shares(known, end)
     return state
 
 
@@ -205,7 +225,6 @@ STATEMENT_ROWS = {
     "Revenue": ("income", ["Total Revenue", "Operating Revenue"]),
     "Gross_Profit": ("income", ["Gross Profit"]),
     "Cost": ("income", ["Cost Of Revenue", "Reconciled Cost Of Revenue"]),
-    "Interest": ("income", ["Interest Expense", "Interest Expense Non Operating"]),
     "DA": ("cash", ["Depreciation And Amortization", "Depreciation Amortization Depletion"]),
     "Amortization": ("cash", ["Amortization Of Intangibles", "Amortization Cash Flow"]),
     "CapEx": ("cash", ["Purchase Of PPE", "Capital Expenditure"]),
@@ -277,8 +296,10 @@ def owner_earnings(states, params=None):
     depreciation = depreciation.combine_first((charges - amortization).where(lambda left: left > 0, charges))
     age = (column("Accumulated_Depreciation").abs() / depreciation.where(depreciation > 0)).clip(0, 25)
     replacement = depreciation * (1 + inflation) ** age.fillna(8)
-    capex = column("CapEx").abs()
+    capex = pd.concat([column("CapEx").abs(), column("Drilling").abs()], axis=1).sum(axis=1, min_count=1)
     normal_capex = _yearly_mean(capex, states, 3)
+    # Spending far below the wear means part of it sits under a label this reader does not know: trust the wear.
+    normal_capex = normal_capex.where(~(normal_capex < 0.4 * depreciation))
     upkeep = pd.concat([replacement, normal_capex], axis=1).min(axis=1)
     working = column("Receivables").fillna(0) + column("Inventory").fillna(0) - column("Payables").fillna(0)
     out["revenue"] = column("Revenue")
@@ -292,13 +313,14 @@ def owner_earnings(states, params=None):
     out["owner_margin"] = (out["owner_earnings"] / out["revenue"].where(out["revenue"] > 0)) * 100
     gross = column("Gross_Profit").combine_first(out["revenue"] - column("Cost"))
     out["gross_margin"] = gross / out["revenue"].where(out["revenue"] > 0) * 100
-    # Return on the physical capital in use, before what lenders get (their money bought part of it).
-    capital = column("PPE") + working
-    out["capital"] = capital
-    profit = out["owner_earnings"] + column("Interest").fillna(0).clip(lower=0) * 0.79
-    floor = 0.02 * out["revenue"]  # next to no capital: the return is capped anyway
-    out["roic"] = profit / pd.concat([capital, floor], axis=1).max(axis=1).where(capital.notna()) * 100
+    # Owners' return on the plant and working capital in use. Lenders pay for part of it, up to half here, as they
+    # would for new plant; bought goodwill stays out: growing does not need it again (Buffett's 1983 letter).
     out["net_debt"] = column("Debt").fillna(0) - column("Cash").fillna(0)
+    capital = column("PPE") + working
+    owners = pd.concat([capital - out["net_debt"].clip(lower=0), capital * 0.5], axis=1).max(axis=1)
+    floor = 0.02 * out["revenue"]  # next to no capital: the return is capped anyway
+    out["capital"] = pd.concat([owners, floor], axis=1).max(axis=1).where(capital.notna())
+    out["roic"] = out["owner_earnings"] / out["capital"] * 100
     return out.replace([np.inf, -np.inf], np.nan)
 
 
