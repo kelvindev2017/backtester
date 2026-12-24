@@ -132,6 +132,23 @@ def test_drilling_counts_as_capital_spending():
     assert owner_earnings(filing_states(facts))["capex"].iloc[-1] == pytest.approx(100e6)
 
 
+def test_the_total_is_used_where_a_company_labels_a_total_and_its_part():
+    facts = company()
+    gaap = facts["facts"]["us-gaap"]
+    gaap["RevenueFromContractWithCustomerExcludingAssessedTax"] = {"units": {"USD": [
+        {**r, "val": r["val"] * 0.1} for r in gaap["Revenues"]["units"]["USD"]]}}
+    pd.testing.assert_series_equal(filing_states(facts)["Revenue"], filing_states(company())["Revenue"])
+
+
+def test_a_company_that_changed_its_revenue_label_keeps_its_history():
+    facts = company()
+    gaap = facts["facts"]["us-gaap"]
+    rows = gaap["Revenues"]["units"]["USD"]
+    gaap["SalesRevenueServicesNet"] = {"units": {"USD": [r for r in rows if r["end"] < "2018-01-01"]}}
+    gaap["Revenues"] = {"units": {"USD": [r for r in rows if r["end"] >= "2017-01-01"]}}  # comparatives overlap
+    pd.testing.assert_series_equal(filing_states(facts)["Revenue"], filing_states(company())["Revenue"])
+
+
 def test_debt_lifts_the_owners_return_but_only_up_to_half_the_capital():
     facts = company(growth=1.0, capex=0.10)
     plain = owner_earnings(filing_states(facts)).iloc[-1]

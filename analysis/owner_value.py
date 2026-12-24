@@ -48,13 +48,19 @@ TOLERANCE_DAYS = 12                # 52/53-week years: a year-ago period may sta
 FLOWS = {
     "Net_Income": ["NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "ProfitLoss"],
     "Revenue": ["RevenueFromContractWithCustomerExcludingAssessedTax", "RevenueFromContractWithCustomerIncludingAssessedTax",
-                "Revenues", "SalesRevenueNet", "SalesRevenueGoodsNet", "RegulatedAndUnregulatedOperatingRevenue"],
+                "Revenues", "SalesRevenueNet", "SalesRevenueGoodsNet", "RegulatedAndUnregulatedOperatingRevenue",
+                # Labels of one kind of business, from before the 2018 revenue rules.
+                "SalesRevenueServicesNet", "HealthCareOrganizationRevenue", "RefiningAndMarketingRevenue",
+                "FoodAndBeverageRevenue", "OilAndGasRevenue", "UtilityRevenue", "ElectricUtilityRevenue"],
     "DA": ["DepreciationDepletionAndAmortization", "DepreciationAmortizationAndAccretionNet",
            "DepreciationAndAmortization", "DepreciationAmortizationAndOther"],
     "Depreciation": ["Depreciation", "DepreciationNonproduction"],
     "Amortization": ["AmortizationOfIntangibleAssets", "AmortizationOfAcquiredIntangibleAssets"],
-    "CapEx": ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets",
-              "PaymentsForAdditionsToPropertyPlantAndEquipment", "PaymentsToAcquireOtherPropertyPlantAndEquipment"],
+    "CapEx": ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsForAdditionsToPropertyPlantAndEquipment",
+              "PaymentsToAcquireOtherPropertyPlantAndEquipment"],
+    # One figure for everything, software included (some companies give it instead of the parts).
+    "All_CapEx": ["PaymentsToAcquireProductiveAssets", "PaymentsForCapitalImprovements"],
+    "Software": ["PaymentsForSoftware", "PaymentsToDevelopSoftware", "PaymentsToAcquireSoftware"],
     # Oil and gas producers report drilling apart from other plant; it is added to CapEx.
     "Drilling": ["PaymentsToExploreAndDevelopOilAndGasProperties", "PaymentsToAcquireOilAndGasPropertyAndEquipment",
                  "PaymentsToAcquireOilAndGasProperty"],
@@ -64,16 +70,22 @@ FLOWS = {
 }
 BALANCES = {
     "PPE": ["PropertyPlantAndEquipmentNet",
-            "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization"],
+            "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization",
+            "PublicUtilitiesPropertyPlantAndEquipmentNet", "OilAndGasPropertySuccessfulEffortMethodNet",
+            "OilAndGasPropertyFullCostMethodNet"],
     "Accumulated_Depreciation": [
         "AccumulatedDepreciationDepletionAndAmortizationPropertyPlantAndEquipment",
-        "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAccumulatedDepreciationAndAmortization"],
+        "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAccumulatedDepreciationAndAmortization",
+        "PublicUtilitiesPropertyPlantAndEquipmentAccumulatedDepreciation"],
     "Receivables": ["AccountsReceivableNetCurrent", "ReceivablesNetCurrent"],
     "Inventory": ["InventoryNet"],
     "Payables": ["AccountsPayableCurrent", "AccountsPayableAndAccruedLiabilitiesCurrent"],
     "Cash": ["CashCashEquivalentsAndShortTermInvestments", "CashAndCashEquivalentsAtCarryingValue"],
     "Debt": ["DebtLongtermAndShorttermCombinedAmount", "LongTermDebt", "LongTermDebtNoncurrent"],
 }
+# Labels nest (a total and its parts can both be tagged): for these fields the largest is the total. For the others
+# the first label that has a figure is used.
+LARGEST = {"Revenue", "DA", "CapEx", "All_CapEx", "Drilling", "Cost", "PPE", "Accumulated_Depreciation", "Debt"}
 SHARES = ["WeightedAverageNumberOfDilutedSharesOutstanding", "WeightedAverageNumberOfSharesOutstandingBasic"]
 EPS = ["EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted", "EarningsPerShareBasic"]
 FORMS = {"10-Q", "10-K", "10-Q/A", "10-K/A", "10-KT", "10-QT"}
@@ -197,25 +209,21 @@ def _shares(known, end):
 
 def _state(known, end):
     state = {}
+    pick = lambda field, values: (max(values) if field in LARGEST else values[0]) if values else np.nan
     for field, tags in FLOWS.items():
-        value = np.nan
+        found = []
         for read in (trailing_year, _latest_year):
-            for tag in tags:
-                periods = known.get((field, tag))
-                if periods:
-                    value = read(periods, end)
-                if np.isfinite(value):
-                    break
-            if np.isfinite(value):
+            values = [read(known[(field, tag)], end) for tag in tags if (field, tag) in known]
+            found = [value for value in values if np.isfinite(value)]
+            if found:
                 break
-        state[field] = value
+        state[field] = pick(field, found)
     for field, tags in BALANCES.items():
-        state[field] = np.nan
-        for tag in tags:
-            dated = [(e, value) for (_, e), value in known.get((field, tag), {}).items() if 0 <= (end - e).days <= 460]
-            if dated:
-                state[field] = max(dated)[1]
-                break
+        dated = {tag: [(e, value) for (_, e), value in known.get((field, tag), {}).items() if 0 <= (end - e).days <= 460]
+                 for tag in tags}
+        latest = [max(rows) for rows in dated.values() if rows]
+        newest = max((day for day, _ in latest), default=None)
+        state[field] = pick(field, [value for day, value in latest if day == newest])
     state["Shares"] = _shares(known, end)
     return state
 
@@ -296,7 +304,8 @@ def owner_earnings(states, params=None):
     depreciation = depreciation.combine_first((charges - amortization).where(lambda left: left > 0, charges))
     age = (column("Accumulated_Depreciation").abs() / depreciation.where(depreciation > 0)).clip(0, 25)
     replacement = depreciation * (1 + inflation) ** age.fillna(8)
-    capex = pd.concat([column("CapEx").abs(), column("Drilling").abs()], axis=1).sum(axis=1, min_count=1)
+    parts = pd.concat([column(name).abs() for name in ("CapEx", "Drilling", "Software")], axis=1).sum(axis=1, min_count=1)
+    capex = pd.concat([parts, column("All_CapEx").abs()], axis=1).max(axis=1)
     normal_capex = _yearly_mean(capex, states, 3)
     # Spending far below the wear means part of it sits under a label this reader does not know: trust the wear.
     normal_capex = normal_capex.where(~(normal_capex < 0.4 * depreciation))
