@@ -1301,3 +1301,26 @@ def test_owner_earnings_value_beside_the_model(offline, monkeypatch):
     open_tab(app, "Valuation Model")
     assert any("no owner-earnings value" in element.value for element in app.caption)
     assert app.metric[0].value != "n/a"
+
+
+def test_owner_earnings_value_of_a_foreign_filer(offline, monkeypatch):
+    years = pd.to_datetime([f"{pd.Timestamp.today().year - back}-12-31" for back in (1, 2, 3, 4)])
+    frame = lambda rows: pd.DataFrame(rows, index=years).T
+
+    class Foreign(FakeTicker):
+        def __init__(self, symbol):
+            super().__init__(symbol)
+            self.info = {**self.info, "marketCap": 14e9, "currentPrice": 140.0, "currency": "USD", "financialCurrency": "USD"}
+            self.splits = pd.Series(dtype=float)
+            self.income_stmt = frame({"Net Income": [1.3e9, 1.2e9, 1.1e9, 1e9], "Total Revenue": [13e9, 12e9, 11e9, 10e9]})
+            self.cashflow = frame({"Depreciation And Amortization": [5e8] * 4, "Capital Expenditure": [-6e8] * 4})
+            self.balance_sheet = frame({"Net PPE": [4e9] * 4, "Accumulated Depreciation": [-2.5e9] * 4, "Accounts Receivable": [1e9] * 4})
+
+    monkeypatch.setattr(yf, "Ticker", Foreign)
+    st.cache_data.clear()
+    app = start_app()
+    app.session_state["model_ticker"] = "ASML"
+    app = open_tab(app, "Valuation Model")
+    metrics = {metric.label: metric.value for metric in app.metric}
+    assert float(metrics["Base value per share"].replace(",", "")) > 0
+    assert any(f"The results end on {years[0]:%d %b %Y}" in element.value for element in app.caption)

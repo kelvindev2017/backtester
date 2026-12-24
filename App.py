@@ -5956,8 +5956,9 @@ def render_owner_value(result, ticker, market_yield, calibration, params):
             "market is dear. The market premium model above only says whether this stock is cheap against how it is usually priced. "
             "The range is as wide as the company's own margin swings: an unpredictable business needs a lower price to count as cheap. "
             + ("Growth cannot explain this price: new investment earns too little, or no growth is enough. " if not np.isfinite(needed) and price > now["base"] else "")
-            + ("" if source == "SEC" else "From Yahoo's last fiscal years (no SEC quarterly filings), so today only: there is no "
-               "filing-date history to backtest. ") + "An estimate from stated assumptions, not investment advice.")
+            + ("" if source == "SEC" else f"**The results end on {states.at[row.name, 'Period_End']:%d %b %Y}**: Yahoo's last fiscal year, as "
+               "there are no SEC quarterly filings. A recovery or slump since then is not in this value. There is no filing-date "
+               "history to backtest either. ") + "An estimate from stated assumptions, not investment advice.")
     if source == "SEC" and history["base"].notna().sum() >= 6:
         gap = calibration["history"]["premium"] - calibration["history"]["explained_premium"] if calibration else pd.Series(dtype=float)
         gap = gap.reindex(history.index)

@@ -249,6 +249,7 @@ def test_history_never_uses_the_price_to_set_the_value():
 
 def test_missing_data_gives_no_opinion():
     assert filing_states({"facts": {}}).empty
+    assert known_row(filing_states({"facts": {}}), "2026-01-01") is None  # a foreign filer: SEC has no quarterly dollars
     facts = company(years=range(2020, 2022))
     states = filing_states(facts)
     inputs = value_inputs(states)

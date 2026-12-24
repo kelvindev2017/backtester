@@ -492,6 +492,8 @@ def known_row(inputs, day, max_age=200):
 
     None when that is more than ``max_age`` days old: a filing is missing or unreadable, so there is no opinion."""
 
+    if not len(inputs):
+        return None
     known = inputs.loc[inputs.index < pd.Timestamp(day)]
     if known.empty or (pd.Timestamp(day) - known.index[-1]).days > max_age:
         return None
