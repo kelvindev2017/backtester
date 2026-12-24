@@ -196,6 +196,47 @@ gap said nothing about the next quarter or year but a little about the next 2-3 
 beat the richest by 4-6 points). Rerun it from the Actions tab ("Validate the valuation model on real stocks").
 The Model check and its Apply step stay as the update step.
 
+The **Owner-earnings value** is a second opinion that never looks at the price (`analysis/owner_value.py`). Owner earnings
+are net income + depreciation and other non-cash charges - upkeep - the extra working capital inflation needs. Upkeep is
+depreciation raised by inflation over the assets' average age (accumulated depreciation / depreciation), and never more
+than the company's 3-year average spending. The value is the payouts discounted at the N-year yield + 4.5 points (at least
+8%), with payout = 1 - growth / return on capital, so growth adds value only when the return beats the required one. The
+bear and bull cases move the owner margin by its own past swings: an unpredictable business gets a wide range. **Cheap** =
+close below the bear value. The section also shows the return at today's price, the growth that price needs and whether
+the two models agree. Results come from SEC filings as they stood on each filing date (a restatement counts only from its own
+filing); a foreign filer uses Yahoo's last 4-5 fiscal years, today only. Banks and insurers have no owner value.
+
+**Is it better when both say cheap? Not proven.** The rules were fixed before the run and nothing was tuned on returns: 290
+non-financial members of the S&P 500 of January 2014, monthly from December 2015 to November 2026, bought the next day,
+dividends included, against the average of all stocks over the same months (`scripts/validate_owner_value.py`,
+`analysis/cheap_signals.py`):
+
+| Return less the average stock's, points | 12 months | 24 months | 36 months |
+|---|---|---|---|
+| Both say cheap | -0.9 (t -0.2) | +7.7 (t 0.8) | +6.5 (t 0.8) |
+| Market model only | -1.2 (t -0.8) | -2.0 (t -0.8) | +2.8 (t 0.9) |
+| Owner value only | -4.5 (t -2.0) | +0.3 (t 0.1) | -12.4 (t -1.9) |
+| Neither | +2.7 (t 1.1) | +1.0 (t 0.8) | +0.1 (t 0.2) |
+| Both less market model only | +0.3 (t 0.1) | +9.7 (t 0.9) | +3.6 (t 0.3) |
+
+* The 24-month lead comes from a few big winners: only 40% of these stock-months beat the average, the same as with the
+  market model alone, and the lead was 21.6 points in one random half of the stocks and 2.9 in the other.
+* 'Both less owner value only' at 36 months stands out (+18.8, t 3.4), but only two separate 3-year periods fit in the test and it is
+  one of many comparisons, so it is not evidence yet.
+* Owner value on its own did not pay: its cheap stocks trailed by 4.6 points after a year (t -2.0).
+* On these 290 stocks the market model's cheapest fifth beat its richest by 8.1 points after 36 months (t 1.9) and by nothing
+  after 24, weaker than the earlier 39-stock check at two years.
+* Limits: 120 of the 500 companies have no prices any more (taken over or failed); the market model's inputs are the latest
+  restated results, not those of the day; after a spin-off the last 12 months still include the part that left.
+
+Rerun: Actions > "Validate the valuation model on real stocks" > check = `owner` (about 40 minutes; a number or tickers in
+`limit` gives a data check only, without returns).
+
+The **Textbook models for comparison** (`analysis/textbook_models.py`) are a reference only, not backtested: a two-stage DCF
+(free cash flow at the WACC, less net debt) and a residual income value, on the same yield and risk premium as this app's model.
+The DCF starts from reported cash flow after all capital spending; the owner-earnings value takes off only upkeep and charges
+growth separately, so the two can differ widely for a company that is investing heavily.
+
 "Last quarter" in the Last quarter vs forward table and beside the blocks ("last Q") is the last four quarters'
 results at today's rate, with no forward assumption. The peers' median P/E is still available as the outside view; the rest of the anchor can come from
 the stock's own P/E history.

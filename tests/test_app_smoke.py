@@ -1244,3 +1244,119 @@ def test_trend_lab_tab(offline):
     app.session_state["lab_model"] = "Ranges (price level)"
     open_tab(app, "Trend Lab")
     assert "BOCPD range breakout" in list(app.dataframe[0].value["Method"])
+
+
+def sec_urlopen(revenue=6000e6):
+    """SEC's ticker list, filing index and Company Facts for a made-up NVDA filing through to today."""
+
+    import io
+    import json
+
+    from tests.test_owner_value import company
+
+    today = pd.Timestamp.today()
+    facts = company(years=range(today.year - 14, today.year + 1), wobble=0.01)
+    for body in facts["facts"]["us-gaap"].values():
+        for unit, rows in body["units"].items():
+            rows[:] = [{**row, "val": row["val"] * (revenue / 1000e6 if unit == "USD" else 1)}
+                       for row in rows if row["filed"] <= f"{today:%Y-%m-%d}"]
+
+    def urlopen(request, *args, **kwargs):
+        url = request if isinstance(request, str) else request.full_url
+        if "company_tickers" in url:
+            body = {"0": {"cik_str": 1045810, "ticker": "NVDA", "title": "NVIDIA"}}
+        elif "companyfacts" in url:
+            body = facts
+        else:
+            raise OSError("network disabled in tests")
+        return io.BytesIO(json.dumps(body).encode())
+
+    return urlopen
+
+
+def test_owner_earnings_value_beside_the_model(offline, monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", sec_urlopen())
+    st.cache_data.clear()
+    app = start_app()
+    app.session_state["model_ticker"] = "NVDA"
+    app.session_state["model_years"] = 5
+    app = open_tab(app, "Valuation Model")
+    metrics = {metric.label: metric.value for metric in app.metric}
+    assert float(metrics["Base value per share"].replace(",", "")) > 0
+    assert "% a year" in metrics["Return at this price"]
+    text = " ".join(element.value for element in app.markdown)
+    assert "Market model **" in text and "owner value **" in text
+    assert any("Bear to bull value" in chart.proto.spec for chart in app.get("plotly_chart"))
+    assert any("Both say cheap" in frame.value.get("Group", pd.Series(dtype=str)).tolist() for frame in app.dataframe)
+    # A higher required return makes every share worth less, and does not touch the other model.
+    before, model_price = metrics["Base value per share"], app.metric[0].value
+    app.number_input(key="model_NVDA_ov_min_return").set_value(14.0)
+    open_tab(app, "Valuation Model")
+    metrics = {metric.label: metric.value for metric in app.metric}
+    assert float(metrics["Base value per share"].replace(",", "")) < float(before.replace(",", ""))
+    assert app.metric[0].value == model_price
+    # Without SEC filings or yearly statements it says so and the rest of the tab still runs.
+    st.cache_data.clear()
+    monkeypatch.setattr(urllib.request, "urlopen", offline_urlopen)
+    open_tab(app, "Valuation Model")
+    assert any("no owner-earnings value" in element.value for element in app.caption)
+    assert app.metric[0].value != "n/a"
+
+
+def test_owner_earnings_value_of_a_foreign_filer(offline, monkeypatch):
+    years = pd.to_datetime([f"{pd.Timestamp.today().year - back}-12-31" for back in (1, 2, 3, 4)])
+    frame = lambda rows: pd.DataFrame(rows, index=years).T
+
+    class Foreign(FakeTicker):
+        def __init__(self, symbol):
+            super().__init__(symbol)
+            self.info = {**self.info, "marketCap": 14e9, "currentPrice": 140.0, "currency": "USD", "financialCurrency": "USD"}
+            self.splits = pd.Series(dtype=float)
+            self.income_stmt = frame({"Net Income": [1.3e9, 1.2e9, 1.1e9, 1e9], "Total Revenue": [13e9, 12e9, 11e9, 10e9]})
+            self.cashflow = frame({"Depreciation And Amortization": [5e8] * 4, "Capital Expenditure": [-6e8] * 4})
+            self.balance_sheet = frame({"Net PPE": [4e9] * 4, "Accumulated Depreciation": [-2.5e9] * 4, "Accounts Receivable": [1e9] * 4})
+
+    monkeypatch.setattr(yf, "Ticker", Foreign)
+    st.cache_data.clear()
+    app = start_app()
+    app.session_state["model_ticker"] = "ASML"
+    app = open_tab(app, "Valuation Model")
+    metrics = {metric.label: metric.value for metric in app.metric}
+    assert float(metrics["Base value per share"].replace(",", "")) > 0
+    assert any(f"The results end on {years[0]:%d %b %Y}" in element.value for element in app.caption)
+
+
+def test_owner_value_and_textbook_dcf_side_by_side(offline, monkeypatch):
+    quarters = pd.date_range(end=pd.Timestamp.today().normalize(), periods=5, freq="QE")[::-1]
+    frame = lambda rows: pd.DataFrame(rows, index=quarters).T
+
+    class WithStatements(FakeTicker):
+        def __init__(self, symbol):
+            super().__init__(symbol)
+            self.info = {**self.info, "sharesOutstanding": 100e6, "currency": "USD", "financialCurrency": "USD"}
+            self.quarterly_cashflow = frame({"Operating Cash Flow": [3e8] * 5, "Capital Expenditure": [-1e8] * 5})
+            self.quarterly_balance_sheet = frame({"Common Stock Equity": [4e9] * 5, "Total Debt": [1e9] * 5,
+                                                  "Cash And Cash Equivalents": [5e8] * 5})
+
+    import analysis.economy
+
+    days = pd.bdate_range("2010-01-01", pd.Timestamp.today())
+    monkeypatch.setattr(analysis.economy, "fred_series", lambda series_id, timeout=30: pd.Series(4.0, index=days))
+    monkeypatch.setattr(yf, "Ticker", WithStatements)
+    monkeypatch.setattr(urllib.request, "urlopen", sec_urlopen())
+    st.cache_data.clear()
+    app = start_app()
+    app.session_state["model_ticker"] = "NVDA"
+    app = open_tab(app, "Valuation Model")
+
+    def dcf():
+        table = next(frame.value for frame in app.dataframe if "Model" in frame.value and "Fair value" in frame.value)
+        return float(table.set_index("Model").loc["DCF", "Fair value"].replace(",", ""))
+
+    owner = lambda: {metric.label: metric.value for metric in app.metric}["Base value per share"]
+    before = dcf(), owner()
+    assert before[0] > 0 and float(before[1].replace(",", "")) > 0
+    # Each has its own settings: changing one leaves the other as it was.
+    app.number_input(key="model_NVDA_tb_terminal_growth").set_value(0.5)
+    open_tab(app, "Valuation Model")
+    assert dcf() < before[0] and owner() == before[1]
