@@ -11,7 +11,7 @@ The rules were fixed before the first run and nothing here is fitted to returns:
 * Bought at the next trading day's close, dividends included, held 3, 12, 24 and 36 months; measured against the
   average of all stocks in the test over the same months.
 * Main question, main horizons: 'both' against 'market model only' at 24 and 36 months.
-* With a limit (a pilot) only the data check is printed, no returns, so faults are fixed without seeing the outcome.
+* With an argument (a pilot) only the data check is printed, no returns, so faults are fixed without seeing the outcome.
 * Checked on halves: earlier and later months, and two random halves of the stocks.
 """
 
@@ -76,6 +76,18 @@ def held_on(series, days):
     return series.reindex(series.index.union(days)).ffill().reindex(days)
 
 
+def explain(ticker, states, owner, splits, inputs):
+    """What was read for one stock, one filing a year, to trace a fault."""
+
+    print(f"\n##### {ticker}: splits {None if splits is None else {f'{day:%Y-%m-%d}': ratio for day, ratio in splits.items() if day.year > 2009}}")
+    yearly = states.iloc[::-1].iloc[::4].iloc[::-1]
+    table = yearly.drop(columns=["Period_End"]) / 1e6
+    table.insert(0, "Period_End", yearly["Period_End"].dt.strftime("%Y-%m-%d"))
+    table["shares_now"] = owner["shares"].loc[yearly.index].to_numpy() / 1e6 if owner.index.is_unique else np.nan
+    print(table.round(1).to_string())
+    print("Reported EPS:", {f"{day:%Y-%m-%d}": eps for day, eps in inputs.quarters["EPS"].dropna().iloc[::6].items()})
+
+
 def data_check(samples):
     """What the owner values rest on, without a word about returns: used to find faults before the test is run."""
 
@@ -104,7 +116,8 @@ def main():
 
     pd.set_option("display.width", 260)
     pd.set_option("display.max_rows", 400)
-    limit = int(sys.argv[1]) if len(sys.argv) > 1 else None
+    # An argument makes a pilot: a number of stocks picked at random, or tickers to look into (A,B,C).
+    pilot = sys.argv[1] if len(sys.argv) > 1 else ""
     app = app_functions()
     policy, _ = app["load_fred"]("DFF")
     ten_year, _ = app["load_fred"]("DGS10")
@@ -121,10 +134,10 @@ def main():
         return cache[url]
 
     app["sec_request_json"] = fetch_once
-    tickers = universe()
+    tickers = pilot.split(",") if pilot and not pilot.isdigit() else universe()
     print(f"S&P 500 on {UNIVERSE_DAY:%d %b %Y}: {len(tickers)} symbols")
-    if limit:
-        tickers = sorted(tickers, key=lambda t: zlib.crc32(t.encode()))[:limit]
+    if pilot.isdigit():
+        tickers = sorted(tickers, key=lambda t: zlib.crc32(t.encode()))[:int(pilot)]
     params = model_params({"anchor_source": "Fundamentals", "peer_weight": 1.0})
     frames, left_out = [], {}
     skip = lambda why, ticker: left_out.setdefault(why, []).append(ticker)
@@ -153,7 +166,10 @@ def main():
             total = total.iloc[:, 0] if isinstance(total, pd.DataFrame) else total
             total.index = pd.DatetimeIndex(total.index).tz_localize(None)
             owner = value_inputs(states)
-            owner["shares"] = current_shares(states, split_history(yf, ticker))
+            splits = split_history(yf, ticker)
+            owner["shares"] = current_shares(states, splits)
+            if pilot and not pilot.isdigit():
+                explain(ticker, states, owner, splits, inputs)
             close = inputs.close
             ends = close.loc["2013-12-31":].groupby(close.loc["2013-12-31":].index.to_period("M")).tail(1).index
             ends = ends[ends < pd.Timestamp.today().normalize() - pd.Timedelta(days=1)]
@@ -189,7 +205,7 @@ def main():
     for why, names in left_out.items():
         print(f"Left out, {why}: {len(names)}: {' '.join(names)}")
     data_check(samples)
-    if not limit:
+    if not pilot:
         report(samples)
 
 

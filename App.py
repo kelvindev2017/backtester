@@ -5901,11 +5901,10 @@ def owner_settings(ticker):
     return owner_params({name: st.session_state[model_param_key(name, ticker)] for name in OWNER_DEFAULTS})
 
 
-def render_owner_value(result, ticker, market_yield, calibration):
+def render_owner_value(result, ticker, market_yield, calibration, params):
     """The owner-earnings value beside the market premium model: value range, what the price asks for, whether the two
     models agree, and the backtest of that agreement."""
 
-    params = owner_settings(ticker)
     st.markdown("**Owner-earnings value** · a second opinion that never looks at the price")
     try:
         with st.spinner("Reading the filings for the owner earnings..."):
@@ -5943,7 +5942,7 @@ def render_owner_value(result, ticker, market_yield, calibration):
                                  f"{earned - asked:+.1f} points vs the {asked:.1f}% asked" if np.isfinite(earned) else
                                  f"-{asked:.1f}% asked", delta_color="normal")
     tiles[3 % len(tiles)].metric("Growth this price needs", f"{needed:+.0f}% a year" if np.isfinite(needed) else "n/a",
-                                 f"has grown {row['growth']:+.0f}% a year", delta_color="off")
+                                 f"has grown {row['growth']:+.0f}% a year", delta_color="off", delta_arrow="off")
     market = calibration.get("today") if calibration else None
     owner_text = f"owner value **{OWNER_ZONES[now['zone']].lower()}**"
     if market is None:
@@ -5964,23 +5963,25 @@ def render_owner_value(result, ticker, market_yield, calibration):
         gap = gap.reindex(history.index)
         history["group"] = signal_group((gap < 0).astype(object).where(gap.notna(), None),
                                         history["zone"].eq("cheap").astype(object).where(history["zone"].notna(), None))
-        show_chart(owner_value_figure(history, ticker, mobile=MOBILE), width="stretch")
+        st.markdown(f"**{ticker} close against its owner-earnings value**")
+        show_chart(owner_value_figure(history, mobile=MOBILE), width="stretch")
         caption("Each month uses only the figures filed by then, and that month's interest rate. Green dots: months in "
                 "which both models said cheap.")
     with st.expander("How the owner earnings are worked out"):
         st.dataframe(breakdown_table(row), hide_index=True, width="stretch",
                      column_config={"Per share": st.column_config.NumberColumn(format="%.2f")})
-        caption(f"Twelve months to {row.name:%d %b %Y} (filing date)." if source == "SEC" else "Last fiscal year.")
+        caption(f"Twelve months to {states.at[row.name, 'Period_End']:%d %b %Y}, filed {row.name:%d %b %Y}." if source == "SEC" else "Last fiscal year.")
         st.markdown("\n".join([
             f"- **Upkeep:** the assets are about {row['asset_age']:.0f} years old on average, so replacing them costs more than "
             f"their depreciation at {params['ov_inflation']:g}% inflation. Never more than the company really spends."
             if np.isfinite(row["asset_age"]) else "- **Upkeep:** depreciation raised for inflation, never more than the company really spends.",
             f"- **Normal margin:** {row['margin_normal']:.1f}% of revenue, halfway between the last year ({row['owner_margin']:.1f}%) and "
             f"the average of {row['margin_years']:.0f} years ({row['margin_average']:.1f}%). Its swing is ±{row['margin_swing']:.1f} points.",
-            f"- **Return on capital:** {row['roic']:.0f}% on plant and working capital. "
+            f"- **Return on capital:** {row['roic']:.0f}% on the owners' share of plant and working capital. "
             f"{'Above' if row['roic'] > asked else 'Below'} the {asked:.1f}% asked, so growth {'adds' if row['roic'] > asked else 'destroys'} value.",
             f"- **Net debt:** {row['net_debt'] / (row['revenue'] * row['margin_normal'] / 100):.1f} years of owner earnings."
-            if row["net_debt"] > 0 and row["margin_normal"] > 0 else "- **Net debt:** none, or no owner earnings to pay it from."]))
+            if row["net_debt"] > 0 and row["margin_normal"] > 0 else "- **Net debt:** more cash than debt." if row["net_debt"] <= 0 else
+            "- **Net debt:** there are no owner earnings to pay it from."]))
     with st.expander("Backtest: is it better when both say cheap?"):
         render_owner_backtest(history if "group" in history else None, close, ticker, params)
 
@@ -6399,6 +6400,7 @@ def render_valuation_model():
     """The block model of a share's fair price: diagram, signals between the blocks, parameters and market check."""
 
     ticker, years, peers, params = model_settings()
+    owner_choices = owner_settings(ticker) if ticker else {}
     caption(
         "A block model of what a share is worth: results and prices go in, a price per share comes out. The upper "
         "blocks run on each earnings release, the lower ones on each close. Tap a block to see its parameters and "
@@ -6480,7 +6482,7 @@ def render_valuation_model():
     tiles[3].metric("Expected EPS", signal_text(values, "risk_adjusted_eps"))
     tiles[4].metric("Risk-adjusted P/E", signal_text(values, "acceptable_pe"))
     calibration = render_premium_model(result, ticker)
-    render_owner_value(result, ticker, market_yield, calibration)
+    render_owner_value(result, ticker, market_yield, calibration, owner_choices)
     render_now_and_forward(result)
     render_street_view(result, inputs, ticker)
     render_model_check(result, inputs, rerun_with)

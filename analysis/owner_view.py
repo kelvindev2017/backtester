@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
-STUDY = {"headline": "", "notes": "", "rows": []}
+STUDY = {"headline": "Pending.", "notes": "", "rows": [{"Group": "Both say cheap", "After 24 months": "pending"}]}
 
 
 def study_table():
@@ -17,16 +17,16 @@ def breakdown_table(row):
     """The latest twelve months from net income to owner earnings, per share."""
 
     shares = row["shares"]
-    lines = [("Net income", row["net_income"]), ("+ Depreciation and other non-cash charges", row["charges"]),
-             ("- Upkeep: replacing worn assets at today's prices", -row["upkeep"]),
-             ("- Extra working capital for inflation", -row["inflation_working"]),
-             ("= Owner earnings, last 12 months", row["owner_earnings"]),
-             ("Owner earnings at the normal margin (used)", row["revenue"] * row["margin_normal"] / 100),
-             ("For comparison: all capital spending", row["capex"])]
+    lines = [("Net income", row["net_income"]), ("+ Depreciation etc.", row["charges"]),
+             ("- Upkeep (replacing worn assets)", -row["upkeep"]),
+             ("- Working capital for inflation", -row["inflation_working"]),
+             ("= Owner earnings", row["owner_earnings"]),
+             ("At the normal margin (used)", row["revenue"] * row["margin_normal"] / 100),
+             ("All capital spending, to compare", row["capex"])]
     return pd.DataFrame([{"Item": name, "Per share": value / shares if np.isfinite(value) else np.nan} for name, value in lines])
 
 
-def owner_value_figure(history, ticker="", mobile=False):
+def owner_value_figure(history, mobile=False):
     """The close against the bear-to-bull range of the owner-earnings value, with the months both models said cheap."""
 
     fig = go.Figure()
@@ -44,8 +44,7 @@ def owner_value_figure(history, ticker="", mobile=False):
         fig.add_trace(go.Scatter(x=both.index, y=both["close"], mode="markers", name="Both models cheap",
                                  marker=dict(size=9, color="seagreen", line=dict(width=1, color="white")), hoverinfo="skip"))
     small = 9 if mobile else 11
-    fig.update_layout(title=dict(text=f"{ticker} close against its owner-earnings value", font=dict(size=13 if mobile else 15)),
-                      height=360 if mobile else 420, hovermode="x unified", margin=dict(l=10, r=10, t=44, b=10),
-                      legend=dict(orientation="h", yanchor="top", y=-0.1, x=0, font=dict(size=small)))
+    fig.update_layout(height=380 if mobile else 440, hovermode="x unified", margin=dict(l=10, r=10, t=40, b=10),
+                      legend=dict(orientation="h", yanchor="top", y=-0.16, x=0, font=dict(size=small)))
     fig.update_yaxes(rangemode="tozero")
     return fig

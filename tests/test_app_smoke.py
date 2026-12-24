@@ -1244,3 +1244,60 @@ def test_trend_lab_tab(offline):
     app.session_state["lab_model"] = "Ranges (price level)"
     open_tab(app, "Trend Lab")
     assert "BOCPD range breakout" in list(app.dataframe[0].value["Method"])
+
+
+def sec_urlopen(revenue=6000e6):
+    """SEC's ticker list, filing index and Company Facts for a made-up NVDA filing through to today."""
+
+    import io
+    import json
+
+    from tests.test_owner_value import company
+
+    today = pd.Timestamp.today()
+    facts = company(years=range(today.year - 14, today.year + 1), wobble=0.01)
+    for body in facts["facts"]["us-gaap"].values():
+        for unit, rows in body["units"].items():
+            rows[:] = [{**row, "val": row["val"] * (revenue / 1000e6 if unit == "USD" else 1)}
+                       for row in rows if row["filed"] <= f"{today:%Y-%m-%d}"]
+
+    def urlopen(request, *args, **kwargs):
+        url = request if isinstance(request, str) else request.full_url
+        if "company_tickers" in url:
+            body = {"0": {"cik_str": 1045810, "ticker": "NVDA", "title": "NVIDIA"}}
+        elif "companyfacts" in url:
+            body = facts
+        else:
+            raise OSError("network disabled in tests")
+        return io.BytesIO(json.dumps(body).encode())
+
+    return urlopen
+
+
+def test_owner_earnings_value_beside_the_model(offline, monkeypatch):
+    monkeypatch.setattr(urllib.request, "urlopen", sec_urlopen())
+    st.cache_data.clear()
+    app = start_app()
+    app.session_state["model_ticker"] = "NVDA"
+    app.session_state["model_years"] = 5
+    app = open_tab(app, "Valuation Model")
+    metrics = {metric.label: metric.value for metric in app.metric}
+    assert float(metrics["Base value per share"].replace(",", "")) > 0
+    assert "% a year" in metrics["Return at this price"]
+    text = " ".join(element.value for element in app.markdown)
+    assert "Market model **" in text and "owner value **" in text
+    assert any("Bear to bull value" in chart.proto.spec for chart in app.get("plotly_chart"))
+    assert any("Both say cheap" in frame.value.get("Group", pd.Series(dtype=str)).tolist() for frame in app.dataframe)
+    # A higher required return makes every share worth less, and does not touch the other model.
+    before, model_price = metrics["Base value per share"], app.metric[0].value
+    app.number_input(key="model_NVDA_ov_min_return").set_value(14.0)
+    open_tab(app, "Valuation Model")
+    metrics = {metric.label: metric.value for metric in app.metric}
+    assert float(metrics["Base value per share"].replace(",", "")) < float(before.replace(",", ""))
+    assert app.metric[0].value == model_price
+    # Without SEC filings or yearly statements it says so and the rest of the tab still runs.
+    st.cache_data.clear()
+    monkeypatch.setattr(urllib.request, "urlopen", offline_urlopen)
+    open_tab(app, "Valuation Model")
+    assert any("no owner-earnings value" in element.value for element in app.caption)
+    assert app.metric[0].value != "n/a"

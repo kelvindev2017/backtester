@@ -8,7 +8,7 @@ on:
         description: "premium (premium model and next-quarter forecast), growth (growth fade and fundamental P/E) or owner (is cheap on both models better? ~300 stocks, about an hour)"
         default: premium
       limit:
-        description: "owner only: test this many stocks, picked at random (empty = all)"
+        description: "owner only: a pilot on this many stocks picked at random, or on tickers A,B,C; data check only (empty = the full backtest)"
         default: ""
 
 jobs:
