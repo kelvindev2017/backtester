@@ -221,7 +221,8 @@ from analysis.guidance import company_guidance
 from analysis.sec_periods import quarters_from_periods
 from analysis.foreign_results import align_units, foreign_quarters, from_log
 from analysis.text_points import as_points
-from analysis.street_view import (MISSING, analyst_quarters, direction_marks, gap_lines, source_styles,
+import analysis.textbook_models as textbook
+from analysis.street_view import (ANALYST_COLOR, MISSING, REPORT_COLOR, analyst_quarters, direction_marks, gap_lines, source_styles,
                                   source_view, street_view)
 from analysis.valuation_model import (
     BUILD_UP_COLUMNS,
@@ -4905,7 +4906,7 @@ def apply_model_preset(ticker=None):
         st.session_state["model_haircut_source"] = (ticker, f"the {ticker} worked example")
     for name, value in params.items():
         st.session_state[model_param_key(name, ticker)] = model_box_value(name, value)
-    for name, value in OWNER_DEFAULTS.items():
+    for name, value in {**OWNER_DEFAULTS, **textbook.TEXTBOOK_DEFAULTS}.items():
         st.session_state[model_param_key(name, ticker)] = value
     preset_peers = MODEL_PRESETS.get(ticker, {}).get("peers", [])
     if preset_peers:
@@ -6134,6 +6135,237 @@ def street_view_inputs(result, inputs, ticker):
     return list(eps_past), list(revenue_past), model, analysts, note, profit
 
 
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def load_textbook_statements(symbol):
+    """Yahoo's cash flow and balance sheet figures for the textbook models, in the reporting currency, with the
+    exchange rate to the price's currency and the share count the price is per; raises when Yahoo has nothing (so a
+    failure is not cached)."""
+
+    stock = yf.Ticker(symbol)
+    quarterly_cash = first_available_statement(stock, ["quarterly_cashflow", "quarterly_cash_flow"])
+    yearly_cash = first_available_statement(stock, ["cashflow", "cash_flow"])
+    balance = first_available_statement(stock, ["quarterly_balance_sheet", "quarterly_balancesheet"])
+    if balance.empty:
+        balance = first_available_statement(stock, ["balance_sheet", "balancesheet"])
+    income = first_available_statement(stock, ["quarterly_income_stmt", "quarterly_financials"])
+    yearly_income = first_available_statement(stock, ["income_stmt", "financials"])
+
+    def fcf(statement):
+        free = extract_statement_row(statement, ["Free Cash Flow"])
+        operating = extract_statement_row(statement, ["Operating Cash Flow", "Cash Flow From Continuing Operating Activities"])
+        capex = extract_statement_row(statement, ["Capital Expenditure", "Purchase Of PPE"]).abs()
+        return free.combine_first(operating - capex.reindex(operating.index)).dropna()
+
+    def last(statement, names):
+        row = extract_statement_row(statement, names).dropna()
+        return float(row.iloc[-1]) if len(row) else np.nan
+
+    quarterly_fcf, yearly_fcf = fcf(quarterly_cash), fcf(yearly_cash)
+    if balance.empty and quarterly_fcf.empty and yearly_fcf.empty:
+        raise ValueError(f"Yahoo returned no statements for {symbol}")
+    dividends_q = extract_statement_row(quarterly_cash, ["Cash Dividends Paid", "Common Stock Dividend Paid"]).dropna()
+    income_q = extract_statement_row(income, ["Net Income Common Stockholders", "Net Income"]).dropna()
+    if len(dividends_q) >= 4 and len(income_q) >= 4:
+        dividends, net_income, payout_basis = float(dividends_q.tail(4).sum()), float(income_q.tail(4).sum()), "last 4 quarters"
+    else:
+        dividends = last(yearly_cash, ["Cash Dividends Paid", "Common Stock Dividend Paid"])
+        net_income = last(yearly_income, ["Net Income Common Stockholders", "Net Income"])
+        payout_basis = "last fiscal year"
+    info = {}
+    for _ in range(2):  # Yahoo's quote now and then fails with "Invalid Crumb": try once more
+        try:
+            info = stock.info or {}
+        except Exception:
+            info = {}
+        if info.get("sharesOutstanding") or info.get("impliedSharesOutstanding"):
+            break
+    if not (info.get("sharesOutstanding") or info.get("impliedSharesOutstanding")):
+        raise ValueError(f"Yahoo returned no share count for {symbol}")
+    currency, reporting = info.get("currency") or "USD", info.get("financialCurrency") or info.get("currency") or "USD"
+    fx = 1.0
+    if reporting.upper() != currency.upper():
+        rates = yf.Ticker(f"{reporting.upper()}{currency.upper()}=X").history(period="10d")
+        fx = float(rates["Close"].dropna().iloc[-1]) if not rates.empty else np.nan
+    shares = info.get("sharesOutstanding") or info.get("impliedSharesOutstanding")
+    return {
+        "quarterly_fcf": quarterly_fcf, "yearly_fcf": yearly_fcf,
+        "equity": last(balance, ["Common Stock Equity", "Stockholders Equity"]),
+        "debt": last(balance, ["Total Debt"]),
+        "cash": last(balance, ["Cash Cash Equivalents And Short Term Investments", "Cash And Cash Equivalents"]),
+        "dividends": dividends, "net_income": net_income, "payout_basis": payout_basis,
+        "currency": currency, "reporting_currency": reporting, "fx": fx,
+        "shares": float(shares) if shares else np.nan,
+    }
+
+
+def textbook_settings(ticker):
+    """The textbook models' settings for the ticker (own boxes per ticker, like the model's)."""
+
+    for name, value in textbook.TEXTBOOK_DEFAULTS.items():
+        st.session_state.setdefault(model_param_key(name, ticker), value)
+    key = lambda name: model_param_key(name, ticker)
+    with settings_panel("Textbook models", expanded=False):
+        caption("Settings of the textbook DCF and residual income models shown under Model vs analysts. They do not "
+                "change this app's own model.")
+        st.selectbox("Stage-1 growth from", textbook.GROWTH_SOURCES, key=key("tb_growth_source"))
+        st.number_input("Typed-in stage-1 growth %", -50.0, 100.0, step=0.5, key=key("tb_growth"))
+        st.number_input("Growth cap ± %", 0.0, 100.0, step=1.0, key=key("tb_growth_cap"))
+        st.number_input("Years at stage-1 growth", 0, 20, step=1, key=key("tb_high_years"))
+        st.number_input("Years fading to terminal growth", 0, 20, step=1, key=key("tb_fade_years"))
+        st.number_input("Terminal growth %", -2.0, 6.0, step=0.25, key=key("tb_terminal_growth"))
+        st.selectbox("Free cash flow base", textbook.FCF_BASES, key=key("tb_fcf_base"))
+        st.number_input("Cost of debt spread over the yield %", 0.0, 15.0, step=0.25, key=key("tb_debt_spread"))
+        st.number_input("Tax rate %", 0.0, 50.0, step=1.0, key=key("tb_tax_rate"))
+        st.number_input("Residual income persistence (0-1)", 0.0, 1.0, step=0.05, key=key("tb_persistence"))
+    return {name: st.session_state[key(name)] for name in textbook.TEXTBOOK_DEFAULTS}
+
+
+def textbook_inputs_table(rows):
+    """Inputs as text with the colour code: brown from the company's reports, grey analysts', default the model's."""
+
+    colors = {textbook.REPORT: REPORT_COLOR, textbook.ANALYST: ANALYST_COLOR}
+    table = pd.DataFrame([{"Input": name, "Value": value} for name, value, _ in rows])
+    styles = pd.DataFrame("", index=table.index, columns=table.columns)
+    for at, (_, _, kind) in enumerate(rows):
+        styles.at[at, "Value"] = f"color: {colors[kind]}" if kind in colors else ""
+    st.dataframe(table.style.apply(lambda _: styles, axis=None), hide_index=True, width="stretch",
+                 column_config={"Input": st.column_config.TextColumn("Input", pinned=True),
+                                "Value": st.column_config.TextColumn("Value", alignment="right")})
+
+
+def render_textbook_models(result, ticker, settings):
+    """Textbook DCF and residual income fair values beside the model's, each with its equations and numbers."""
+
+    values = latest_values(result)
+    close = values.get("close", np.nan)
+    model_price = values.get("model_price", np.nan)
+    yield_pct, erp = values.get("model_yield", np.nan), values.get("pe_erp", np.nan)
+    st.markdown("**Textbook models for comparison**")
+    try:
+        data = load_textbook_statements(ticker)
+    except Exception:
+        data = None
+    if data is None or not np.isfinite(yield_pct) or not np.isfinite(erp):
+        caption("Yahoo returned no cash flow, balance sheet or share count for this ticker just now, or the model has no yield "
+                "and risk premium, so the textbook models cannot run. Reload the page later to try again.")
+        return
+    fx, shares = data["fx"], data["shares"]
+    if not np.isfinite(shares) or shares <= 0 or not np.isfinite(fx):
+        caption("Yahoo has no share count or exchange rate for this ticker, so the textbook models cannot be put per share.")
+        return
+    growth_source = settings["tb_growth_source"]
+    analyst = next_year_eps_growth(ticker) if growth_source == textbook.GROWTH_SOURCES[1] else None
+    stage1, growth_kind, growth_note = textbook.stage1_growth(
+        growth_source, values.get("growth_base", np.nan), analyst * 100 if analyst is not None else np.nan,
+        float(settings["tb_growth"]), float(settings["tb_growth_cap"]))
+    high, fade = int(settings["tb_high_years"]), int(settings["tb_fade_years"])
+    terminal = float(settings["tb_terminal_growth"])
+    path = textbook.growth_path(stage1, terminal, high, fade)
+    if not path:
+        caption("Set at least one forecast year in the Textbook models settings.")
+        return
+
+    # DCF on free cash flow to the firm, discounted at the WACC.
+    fcf_total, fcf_basis = textbook.base_fcf(data["quarterly_fcf"], data["yearly_fcf"], settings["tb_fcf_base"])
+    fcf0 = textbook.per_share(fcf_total, fx, shares)
+    debt = textbook.per_share(data["debt"], fx, shares)
+    cash = textbook.per_share(data["cash"], fx, shares)
+    net_debt = (debt if np.isfinite(debt) else 0.0) - (cash if np.isfinite(cash) else 0.0)
+    cost_equity = textbook.cost_of_equity(yield_pct, erp)
+    rate, cost_debt, we, wd = textbook.wacc(close, debt, cost_equity, yield_pct, float(settings["tb_debt_spread"]),
+                                            float(settings["tb_tax_rate"]))
+    dcf = textbook.dcf_value(fcf0, path, rate, terminal, net_debt)
+    common = {"yield": yield_pct, "erp": erp, "cost_equity": cost_equity, "high_years": high, "fade_years": fade,
+              "stage1": stage1, "terminal": terminal}
+    dcf_inputs = {**common, "debt_spread": float(settings["tb_debt_spread"]), "cost_debt": cost_debt, "we": we, "wd": wd,
+                  "tax_rate": float(settings["tb_tax_rate"]), "wacc": rate, "fcf0": fcf0, "fcf_basis": fcf_basis}
+
+    # Residual income on book value, with next year's EPS from the model.
+    book0 = textbook.per_share(data["equity"], fx, shares)
+    eps1 = values.get("held_eps", np.nan)
+    payout = textbook.payout_ratio(data["dividends"], data["net_income"])
+    ri = textbook.residual_income_value(book0, eps1, path, payout if np.isfinite(payout) else 0.0, cost_equity,
+                                        float(settings["tb_persistence"]))
+    ri_inputs = {**common, "persistence": float(settings["tb_persistence"])}
+
+    summary = textbook.summary_table(close, [
+        ("This app", model_price),
+        ("DCF", dcf.get("value", np.nan)),
+        ("Residual income", ri.get("value", np.nan)),
+    ])
+    shown = summary.copy()
+    shown["Fair value"] = [f"{value:,.2f}" if np.isfinite(value) else MISSING for value in summary["Fair value"]]
+    shown["vs close %"] = [f"{value:+.1f}%" if np.isfinite(value) else MISSING for value in summary["vs close %"]]
+    st.dataframe(shown, hide_index=True, width="stretch",
+                 column_config={"Model": st.column_config.TextColumn("Model", pinned=True),
+                                "Fair value": st.column_config.TextColumn("Fair value", alignment="right"),
+                                "vs close %": st.column_config.TextColumn("vs close %", alignment="right")})
+    currency_note = (f" Statements are in {data['reporting_currency']}, converted at 1 {data['reporting_currency']} = "
+                     f"{fx:.4f} {data['currency']} and divided by Yahoo's {shares:,.0f} shares."
+                     if data["reporting_currency"].upper() != data["currency"].upper() else "")
+    caption(f"Close {close:,.2f}. This app: its risk-adjusted fair value. DCF: free cash flow discounted at the WACC. "
+            "Residual income: book value + earnings above what shareholders require. The last two are models from finance textbooks, worked out on the same yield and risk premium as "
+            "this app's model, so the gap between them comes from the method, not the discount rate. "
+            "Brown: from the company's reports (Yahoo). Grey: analysts' estimates. Default colour: the model or this app. "
+            "Change the growth, years and terminal growth under Textbook models in the settings." + currency_note
+            + (" " + growth_note if growth_note else "")
+            + (f" No DCF: {dcf['error']}" + (" Try the 3 fiscal years' average as the free cash flow base."
+                                              if settings["tb_fcf_base"] == textbook.FCF_BASES[0] and "free cash flow" in dcf["error"] else "")
+               if "error" in dcf else "")
+            + (f" No residual income: {ri['error']}" if "error" in ri else "") + " Not investment advice.")
+
+    with st.expander("Textbook DCF: equations and inputs", expanded=False):
+        textbook_inputs_table([
+            ("Free cash flow per share (" + fcf_basis + ")", f"{fcf0:,.2f}" if np.isfinite(fcf0) else MISSING, textbook.REPORT),
+            ("Debt per share", f"{debt:,.2f}" if np.isfinite(debt) else MISSING, textbook.REPORT),
+            ("Cash and short-term investments per share", f"{cash:,.2f}" if np.isfinite(cash) else MISSING, textbook.REPORT),
+            ("N-year yield %", f"{yield_pct:.2f}", textbook.MODEL),
+            ("Equity risk premium %", f"{erp:.2f}", textbook.MODEL),
+            ("Stage-1 growth % (" + growth_source.lower() + ")", f"{stage1:+.1f}", growth_kind),
+            ("Terminal growth %", f"{terminal:.2f}", textbook.MODEL),
+            ("WACC %", f"{rate:.2f}", textbook.MODEL),
+        ])
+        st.markdown("\n".join(f"- {line}" for line in textbook.dcf_equations(dcf, dcf_inputs)))
+        if "table" in dcf:
+            st.dataframe(dcf["table"], hide_index=True, width="stretch",
+                         column_config={"Year": st.column_config.NumberColumn(format="%d"),
+                                        "Growth %": st.column_config.NumberColumn(format="%.1f"),
+                                        "FCF": st.column_config.NumberColumn(format="%.2f"),
+                                        "Discount factor": st.column_config.NumberColumn(format="%.3f"),
+                                        "PV": st.column_config.NumberColumn(format="%.2f")})
+        caption("Free cash flow is operating cash flow less capital spending, discounted at the WACC, and net debt comes off. "
+                "Reported operating cash flow is already after interest, which is not added back here, so the DCF runs "
+                "low for a company with much debt. "
+                "Debt is weighted at book value, the shares at the close. "
+                "Stock-based pay is not taken off the cash flow, as in most textbooks; it makes the DCF run high for "
+                "a big payer. "
+                "Most of the value usually sits in the terminal value, so the terminal growth and the WACC matter most.")
+
+    with st.expander("Textbook residual income: equations and inputs", expanded=False):
+        textbook_inputs_table([
+            ("Book value per share", f"{book0:,.2f}" if np.isfinite(book0) else MISSING, textbook.REPORT),
+            ("Next year's EPS (model's expected EPS)", f"{eps1:,.2f}" if np.isfinite(eps1) else MISSING, textbook.MODEL),
+            ("Payout ratio % (" + data["payout_basis"] + ")", f"{payout * 100:.0f}" if np.isfinite(payout) else MISSING,
+             textbook.REPORT),
+            ("Cost of equity %", f"{cost_equity:.2f}", textbook.MODEL),
+            ("Stage-1 growth % (" + growth_source.lower() + ")", f"{stage1:+.1f}", growth_kind),
+            ("Persistence", f"{float(settings['tb_persistence']):.2f}", textbook.MODEL),
+        ])
+        st.markdown("\n".join(f"- {line}" for line in textbook.residual_income_equations(ri, ri_inputs)))
+        if "table" in ri:
+            st.dataframe(ri["table"], hide_index=True, width="stretch",
+                         column_config={"Year": st.column_config.NumberColumn(format="%d"),
+                                        **{column: st.column_config.NumberColumn(format="%.2f")
+                                           for column in ["Book start", "EPS", "Required", "Residual income", "PV"]},
+                                        "Discount factor": st.column_config.NumberColumn(format="%.3f")})
+        caption("Residual income is the profit above what shareholders require on the money they have in the "
+                "company (cost of equity x book value). "
+                "A company earning exactly its cost of equity is worth its book value. "
+                "Buybacks shrink the book, so a big buyer (low or negative book) gets a low value here even when "
+                "it earns well. "
+                "Year 1 uses this app's expected EPS, so its earnings-quality haircut carries over.")
+
+
 def render_street_view(result, inputs, ticker):
     """The model's and the analysts' EPS, revenue, P/E and price at 3, 6 and 12 months, side by side."""
 
@@ -6401,7 +6633,9 @@ def render_valuation_model():
     """The block model of a share's fair price: diagram, signals between the blocks, parameters and market check."""
 
     ticker, years, peers, params = model_settings()
+    # Asked for here, not where they are used, so that on a phone the boxes sit with the other settings.
     owner_choices = owner_settings(ticker) if ticker else {}
+    textbook_choices = textbook_settings(ticker) if ticker else {}
     caption(
         "A block model of what a share is worth: results and prices go in, a price per share comes out. The upper "
         "blocks run on each earnings release, the lower ones on each close. Tap a block to see its parameters and "
@@ -6486,6 +6720,7 @@ def render_valuation_model():
     render_owner_value(result, ticker, market_yield, calibration, owner_choices)
     render_now_and_forward(result)
     render_street_view(result, inputs, ticker)
+    render_textbook_models(result, ticker, textbook_choices)
     render_model_check(result, inputs, rerun_with)
 
     blocks = list(MODEL_BLOCKS)

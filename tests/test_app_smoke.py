@@ -1324,3 +1324,39 @@ def test_owner_earnings_value_of_a_foreign_filer(offline, monkeypatch):
     metrics = {metric.label: metric.value for metric in app.metric}
     assert float(metrics["Base value per share"].replace(",", "")) > 0
     assert any(f"The results end on {years[0]:%d %b %Y}" in element.value for element in app.caption)
+
+
+def test_owner_value_and_textbook_dcf_side_by_side(offline, monkeypatch):
+    quarters = pd.date_range(end=pd.Timestamp.today().normalize(), periods=5, freq="QE")[::-1]
+    frame = lambda rows: pd.DataFrame(rows, index=quarters).T
+
+    class WithStatements(FakeTicker):
+        def __init__(self, symbol):
+            super().__init__(symbol)
+            self.info = {**self.info, "sharesOutstanding": 100e6, "currency": "USD", "financialCurrency": "USD"}
+            self.quarterly_cashflow = frame({"Operating Cash Flow": [3e8] * 5, "Capital Expenditure": [-1e8] * 5})
+            self.quarterly_balance_sheet = frame({"Common Stock Equity": [4e9] * 5, "Total Debt": [1e9] * 5,
+                                                  "Cash And Cash Equivalents": [5e8] * 5})
+
+    import analysis.economy
+
+    days = pd.bdate_range("2010-01-01", pd.Timestamp.today())
+    monkeypatch.setattr(analysis.economy, "fred_series", lambda series_id, timeout=30: pd.Series(4.0, index=days))
+    monkeypatch.setattr(yf, "Ticker", WithStatements)
+    monkeypatch.setattr(urllib.request, "urlopen", sec_urlopen())
+    st.cache_data.clear()
+    app = start_app()
+    app.session_state["model_ticker"] = "NVDA"
+    app = open_tab(app, "Valuation Model")
+
+    def dcf():
+        table = next(frame.value for frame in app.dataframe if "Model" in frame.value and "Fair value" in frame.value)
+        return float(table.set_index("Model").loc["DCF", "Fair value"].replace(",", ""))
+
+    owner = lambda: {metric.label: metric.value for metric in app.metric}["Base value per share"]
+    before = dcf(), owner()
+    assert before[0] > 0 and float(before[1].replace(",", "")) > 0
+    # Each has its own settings: changing one leaves the other as it was.
+    app.number_input(key="model_NVDA_tb_terminal_growth").set_value(0.5)
+    open_tab(app, "Valuation Model")
+    assert dcf() < before[0] and owner() == before[1]

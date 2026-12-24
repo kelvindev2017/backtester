@@ -232,6 +232,11 @@ dividends included, against the average of all stocks over the same months (`scr
 Rerun: Actions > "Validate the valuation model on real stocks" > check = `owner` (about 40 minutes; a number or tickers in
 `limit` gives a data check only, without returns).
 
+The **Textbook models for comparison** (`analysis/textbook_models.py`) are a reference only, not backtested: a two-stage DCF
+(free cash flow at the WACC, less net debt) and a residual income value, on the same yield and risk premium as this app's model.
+The DCF starts from reported cash flow after all capital spending; the owner-earnings value takes off only upkeep and charges
+growth separately, so the two can differ widely for a company that is investing heavily.
+
 "Last quarter" in the Last quarter vs forward table and beside the blocks ("last Q") is the last four quarters'
 results at today's rate, with no forward assumption. The peers' median P/E is still available as the outside view; the rest of the anchor can come from
 the stock's own P/E history.
