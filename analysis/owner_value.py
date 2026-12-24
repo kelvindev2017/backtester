@@ -87,12 +87,16 @@ def owner_params(overrides=None):
 
 # --- Results as they stood on each filing date -----------------------------------------------------------------------
 
-def _entries(company_facts, tag, unit):
+def _entries(company_facts, tag, unit, spans):
+    """Usable facts of one tag; ``spans``: whether they cover a period (a few filings tag one without its start)."""
+
     rows = company_facts.get("facts", {}).get("us-gaap", {}).get(tag, {}).get("units", {}).get(unit, [])
     for row in rows:
         if row.get("form") not in FORMS or row.get("val") is None or not row.get("end") or not row.get("filed"):
             continue
-        start = pd.Timestamp(row["start"]) if row.get("start") else None
+        if bool(row.get("start")) != spans:
+            continue
+        start = pd.Timestamp(row["start"]) if spans else None
         yield row["filed"], start, pd.Timestamp(row["end"]), float(row["val"])
 
 
@@ -143,7 +147,7 @@ def filing_states(company_facts):
     for group, unit in [(FLOWS, "USD"), (BALANCES, "USD"), ({"Shares": SHARES}, "shares")]:
         for field, tags in group.items():
             for tag in tags:
-                for filed, start, end, value in _entries(company_facts, tag, unit):
+                for filed, start, end, value in _entries(company_facts, tag, unit, group is not BALANCES):
                     filed_on.setdefault(filed, []).append((field, tag, start, end, value))
     known = {}
     rows, last_end = {}, None
@@ -189,7 +193,7 @@ def _state(known, end):
     for tag in SHARES:
         # The shortest period ending there: a quarter's average is closer to today's count than a year's.
         dated = [((e - s).days, value) for (s, e), value in known.get(("Shares", tag), {}).items()
-                 if s is not None and _near(e, end) and value > 0]
+                 if _near(e, end) and value > 0]
         if dated:
             state["Shares"] = min(dated)[1]
             break

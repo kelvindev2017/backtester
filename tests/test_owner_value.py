@@ -84,6 +84,12 @@ def test_later_filings_never_change_an_earlier_value():
     pd.testing.assert_frame_equal(whole.loc[:"2019-06-30"], early)
 
 
+def test_a_fact_without_its_start_date_is_skipped():
+    facts = company()
+    facts["facts"]["us-gaap"]["NetIncomeLoss"]["units"]["USD"].append(fact(None, "2019-12-31", "2020-02-20", 5.0, "10-K"))
+    pd.testing.assert_frame_equal(filing_states(facts), filing_states(company()))
+
+
 def test_a_filing_counts_from_the_next_day():
     inputs = ready()
     assert known_row(inputs, "2020-05-05").name == pd.Timestamp("2020-02-20")

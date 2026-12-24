@@ -167,6 +167,11 @@ from analysis.signal_groups import (
     period_start,
 )
 from analysis.premium_model import calibrate
+from analysis.cheap_signals import later_returns, own_record, signal_group
+from analysis.owner_value import (
+    OWNER_DEFAULTS, ZONES as OWNER_ZONES, current_shares, expected_return, filing_states, implied_growth, known_row,
+    owner_params, required_return, statement_states, value_history, value_inputs)
+from analysis.owner_view import STUDY, breakdown_table, owner_value_figure, study_table
 from analysis.model_advisor import (
     MARKET_SYMBOL,
     market_beta,
@@ -4900,6 +4905,8 @@ def apply_model_preset(ticker=None):
         st.session_state["model_haircut_source"] = (ticker, f"the {ticker} worked example")
     for name, value in params.items():
         st.session_state[model_param_key(name, ticker)] = model_box_value(name, value)
+    for name, value in OWNER_DEFAULTS.items():
+        st.session_state[model_param_key(name, ticker)] = value
     preset_peers = MODEL_PRESETS.get(ticker, {}).get("peers", [])
     if preset_peers:
         st.session_state["model_peers"] = ", ".join(preset_peers)
@@ -5760,17 +5767,17 @@ def render_market_check(result):
 
 def render_premium_model(result, ticker):
     """Part 1: the market premium calibrated on the stock's history (walk-forward). Part 2: today's close against
-    it (a 2-3 year signal) and next quarter's price with a bear and a bull case."""
+    it (a 2-3 year signal) and next quarter's price with a bear and a bull case. Returns the calibration ({} without)."""
 
     st.markdown(f"**Market premium model** · calibrated on {ticker}'s history")
     if result["params"]["anchor_source"] != "Fundamentals":
         caption("Needs the fundamental P/E: set the outside view to Fundamentals in the Multiple builder.")
-        return
+        return {}
     calibration = calibrate(result)
     if not calibration:
         caption("Not enough history with reported EPS and revenue (about 2.5 years of month-ends with a "
                    "positive trailing EPS) to calibrate the premium.")
-        return
+        return {}
     today, quality, record = calibration["today"], calibration["quality"], calibration["record"]
     tiles = st.columns(2 if MOBILE else 4)
     tiles[0].metric("Market trailing P/E", f"{today['actual_pe']:.1f}x")
@@ -5821,6 +5828,181 @@ def render_premium_model(result, ticker):
                                         "Effect of +1 st. dev. on premium %": st.column_config.NumberColumn(format="%+.1f")})
             caption("A ridge regression on the stock's own history, refitted with all months. Effects are per "
                        "standard deviation of each feature; features that never moved are left out.")
+    return calibration
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_owner_states(ticker):
+    """Results for the owner-earnings value: (states, source). ``source`` is "SEC" (every 10-Q and 10-K as it stood on
+    its filing date, share counts on today's split basis) or "Yahoo" (the last 4-5 fiscal years, for a foreign filer;
+    per share of the listing the results belong to). Raises when neither has them, so a failure is not cached."""
+
+    try:
+        cik = get_sec_cik(ticker)
+        states = filing_states(sec_request_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json")) if cik else None
+    except Exception:
+        states = None
+    if states is not None and known_row(states, pd.Timestamp(date.today())) is not None and states["Net_Income"].notna().any():
+        states["Shares"] = current_shares(states, load_splits(ticker))
+        return states, "SEC"
+    stock = yf.Ticker(ADR_HOME_LISTINGS[ticker][0] if ticker in ADR_HOME_LISTINGS else ticker)
+    info = {}
+    for _ in range(2):  # Yahoo's quote now and then fails with "Invalid Crumb": try once more
+        try:
+            info = stock.info or {}
+        except Exception:
+            info = {}
+        if info.get("marketCap"):
+            break
+    price = info.get("currentPrice") or info.get("regularMarketPrice") or info.get("previousClose")
+    if not info.get("marketCap") or not price:
+        raise ValueError(f"no market value for {ticker}")
+    currency = info.get("currency") or "USD"
+    reporting = info.get("financialCurrency") or currency
+    fx = 1.0
+    if reporting.upper() != currency.upper():
+        fx = float(yf.Ticker(f"{reporting.upper()}{currency.upper()}=X").history(period="10d")["Close"].dropna().iloc[-1])
+    states = statement_states(first_available_statement(stock, ["income_stmt", "financials"]),
+                              first_available_statement(stock, ["cashflow", "cash_flow"]),
+                              first_available_statement(stock, ["balance_sheet", "balancesheet"]),
+                              # The share count the price is per (an ADR can stand for several shares).
+                              fx, float(info["marketCap"]) / float(price))
+    if states.empty:
+        raise ValueError(f"no yearly statements for {ticker}")
+    states.attrs["home_price"] = float(price) if ticker in ADR_HOME_LISTINGS else None
+    return states, "Yahoo"
+
+
+def owner_settings(ticker):
+    """The owner-earnings value's settings for the ticker (own boxes per ticker, like the model's)."""
+
+    for name, value in OWNER_DEFAULTS.items():
+        st.session_state.setdefault(model_param_key(name, ticker), value)
+
+    def number(name, label, low, high, step, help=None):
+        return st.number_input(label, min_value=float(low), max_value=float(high), step=float(step),
+                               key=model_param_key(name, ticker), help=help)
+
+    with settings_panel("Owner-earnings value", expanded=False):
+        caption("The second opinion next to the market premium model. These settings do not change the other model. The "
+                "backtest used the defaults; other values are untested.")
+        number("ov_equity_premium", "Return asked above the yield, points", 0, 15, 0.25)
+        number("ov_min_return", "Lowest return to accept %", 0, 20, 0.5,
+               "Keeps a near-zero interest rate from making everything look cheap.")
+        number("ov_inflation", "Inflation and growth for ever %", 0, 6, 0.25,
+               "Raises what it costs to replace old assets, and is how fast earnings grow in the end.")
+        number("ov_growth_cap", "Starting growth at most %", 0, 100, 5)
+        number("ov_growth_swing", "Bear / bull: growth less / more by % of itself", 0, 100, 10)
+        number("ov_margin_swing", "Bear / bull: owner margin, standard deviations", 0, 3, 0.25,
+               "The swing of the company's own yearly margins. Higher: a wider range and a lower price before it counts as cheap.")
+        number("ov_roic_cap", "Return on new capital at most %", 5, 200, 5)
+        number("ov_roic_half_life", "Years until half of the extra return is gone", 1, 50, 1,
+               "Competition pulls the return on capital towards the return owners ask.")
+    return owner_params({name: st.session_state[model_param_key(name, ticker)] for name in OWNER_DEFAULTS})
+
+
+def render_owner_value(result, ticker, market_yield, calibration):
+    """The owner-earnings value beside the market premium model: value range, what the price asks for, whether the two
+    models agree, and the backtest of that agreement."""
+
+    params = owner_settings(ticker)
+    st.markdown("**Owner-earnings value** · a second opinion that never looks at the price")
+    try:
+        with st.spinner("Reading the filings for the owner earnings..."):
+            states, source = load_owner_states(ticker)
+    except Exception:
+        caption("No cash flow and balance sheet history for this ticker from the SEC or Yahoo just now, so there is no "
+                "owner-earnings value.")
+        return
+    inputs = value_inputs(states, params)
+    inputs["shares"] = states["Shares"]
+    close = result["daily"]["close"].dropna()
+    if close.empty:
+        return
+    today = close.index[-1]
+    if states.attrs.get("home_price"):
+        # Results and price of the home listing; the value is carried over to the ADR by the ratio of the two prices.
+        inputs["shares"] = inputs["shares"] * states.attrs["home_price"] / float(close.iloc[-1])
+    age = 200 if source == "SEC" else 550
+    row = known_row(inputs, today + pd.Timedelta(days=1), age)
+    yields = market_yield if market_yield is not None else pd.Series(dtype=float)
+    month_ends = close.groupby(close.index.to_period("M")).tail(1).index
+    history = value_history(inputs, month_ends, close, yields, params, age)
+    now = history.iloc[-1]
+    if row is None or not np.isfinite(now["base"]):
+        caption(f"The owner-earnings value needs {('the last three years of filings with' if source == 'SEC' else 'four fiscal years of')} "
+                "revenue, profit, depreciation and assets; some are missing here (banks and insurers do not have them).")
+        return
+    price = float(close.iloc[-1])
+    asked = required_return(float(yields.dropna().iloc[-1]) if len(yields.dropna()) else np.nan, params)
+    earned, needed = expected_return(row, price, params), implied_growth(row, price, asked - params["ov_equity_premium"], params)
+    tiles = st.columns(2 if MOBILE else 4)
+    tiles[0].metric("Base value per share", f"{now['base']:,.2f}", f"{(now['base'] / price - 1) * 100:+.0f}% vs close {price:,.2f}")
+    tiles[1].metric("Cheap below / expensive above", f"{now['bear']:,.2f} / {now['bull']:,.2f}")
+    tiles[2 % len(tiles)].metric("Return at this price", f"{earned:.1f}% a year" if np.isfinite(earned) else "under 4% a year",
+                                 f"{earned - asked:+.1f} points vs the {asked:.1f}% asked" if np.isfinite(earned) else
+                                 f"-{asked:.1f}% asked", delta_color="normal")
+    tiles[3 % len(tiles)].metric("Growth this price needs", f"{needed:+.0f}% a year" if np.isfinite(needed) else "n/a",
+                                 f"has grown {row['growth']:+.0f}% a year", delta_color="off")
+    market = calibration.get("today") if calibration else None
+    owner_text = f"owner value **{OWNER_ZONES[now['zone']].lower()}**"
+    if market is None:
+        st.markdown(f"The market premium model has no opinion; {owner_text}.")
+    else:
+        both = market["side"] == "cheap" and now["zone"] == "cheap"
+        agree = both or (market["side"] == "rich" and now["zone"] in ("full", "expensive"))
+        st.markdown(f"Market model **{market['side']}**, {owner_text}: "
+                    + ("**both say cheap.**" if both else "both say it is not cheap." if agree else "**they disagree.**"))
+    caption("What owners could take out each year, valued without ever using the share price, so it can say the whole "
+            "market is dear. The market premium model above only says whether this stock is cheap against how it is usually priced. "
+            "The range is as wide as the company's own margin swings: an unpredictable business needs a lower price to count as cheap. "
+            + ("Growth cannot explain this price: new investment earns too little, or no growth is enough. " if not np.isfinite(needed) and price > now["base"] else "")
+            + ("" if source == "SEC" else "From Yahoo's last fiscal years (no SEC quarterly filings), so today only: there is no "
+               "filing-date history to backtest. ") + "An estimate from stated assumptions, not investment advice.")
+    if source == "SEC" and history["base"].notna().sum() >= 6:
+        gap = calibration["history"]["premium"] - calibration["history"]["explained_premium"] if calibration else pd.Series(dtype=float)
+        gap = gap.reindex(history.index)
+        history["group"] = signal_group((gap < 0).astype(object).where(gap.notna(), None),
+                                        history["zone"].eq("cheap").astype(object).where(history["zone"].notna(), None))
+        show_chart(owner_value_figure(history, ticker, mobile=MOBILE), width="stretch")
+        caption("Each month uses only the figures filed by then, and that month's interest rate. Green dots: months in "
+                "which both models said cheap.")
+    with st.expander("How the owner earnings are worked out"):
+        st.dataframe(breakdown_table(row), hide_index=True, width="stretch",
+                     column_config={"Per share": st.column_config.NumberColumn(format="%.2f")})
+        caption(f"Twelve months to {row.name:%d %b %Y} (filing date)." if source == "SEC" else "Last fiscal year.")
+        st.markdown("\n".join([
+            f"- **Upkeep:** the assets are about {row['asset_age']:.0f} years old on average, so replacing them costs more than "
+            f"their depreciation at {params['ov_inflation']:g}% inflation. Never more than the company really spends."
+            if np.isfinite(row["asset_age"]) else "- **Upkeep:** depreciation raised for inflation, never more than the company really spends.",
+            f"- **Normal margin:** {row['margin_normal']:.1f}% of revenue, halfway between the last year ({row['owner_margin']:.1f}%) and "
+            f"the average of {row['margin_years']:.0f} years ({row['margin_average']:.1f}%). Its swing is ±{row['margin_swing']:.1f} points.",
+            f"- **Return on capital:** {row['roic']:.0f}% on plant and working capital. "
+            f"{'Above' if row['roic'] > asked else 'Below'} the {asked:.1f}% asked, so growth {'adds' if row['roic'] > asked else 'destroys'} value.",
+            f"- **Net debt:** {row['net_debt'] / (row['revenue'] * row['margin_normal'] / 100):.1f} years of owner earnings."
+            if row["net_debt"] > 0 and row["margin_normal"] > 0 else "- **Net debt:** none, or no owner earnings to pay it from."]))
+    with st.expander("Backtest: is it better when both say cheap?"):
+        render_owner_backtest(history if "group" in history else None, close, ticker, params)
+
+
+def render_owner_backtest(history, close, ticker, params):
+    """The result on many stocks, then this stock's own months."""
+
+    st.markdown(STUDY["headline"])
+    st.dataframe(study_table(), hide_index=True, width="stretch",
+                 column_config={"Group": st.column_config.TextColumn("Group", pinned=True)})
+    caption(STUDY["notes"])
+    if params != owner_params():
+        caption("You changed the settings of the owner-earnings value: the result above is for the defaults.")
+    if history is None or history["group"].notna().sum() == 0:
+        caption(f"{ticker} has no months here in which both models had an opinion. Raise History (years) in the settings.")
+        return
+    record = own_record(history.join(later_returns(close, history.index)))
+    st.markdown(f"**{ticker}'s own months**")
+    st.dataframe(record, hide_index=True, width="stretch", column_config={
+        column: st.column_config.NumberColumn(format="%+.1f") for column in record.columns if "later" in column})
+    caption(f"Average price change after each month-end, without dividends, over the {len(history)} months shown. One stock has too "
+            "few separate periods to prove anything; overlapping months make it look surer than it is.")
 
 
 RULE_PARAMS = ("half_life_from_steadiness", "erp_from_beta")
@@ -6297,7 +6479,8 @@ def render_valuation_model():
     tiles[2].metric("Close", f"{values['close']:,.2f}" if np.isfinite(values.get("close", np.nan)) else "n/a")
     tiles[3].metric("Expected EPS", signal_text(values, "risk_adjusted_eps"))
     tiles[4].metric("Risk-adjusted P/E", signal_text(values, "acceptable_pe"))
-    render_premium_model(result, ticker)
+    calibration = render_premium_model(result, ticker)
+    render_owner_value(result, ticker, market_yield, calibration)
     render_now_and_forward(result)
     render_street_view(result, inputs, ticker)
     render_model_check(result, inputs, rerun_with)

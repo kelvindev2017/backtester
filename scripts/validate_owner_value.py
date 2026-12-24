@@ -11,6 +11,7 @@ The rules were fixed before the first run and nothing here is fitted to returns:
 * Bought at the next trading day's close, dividends included, held 3, 12, 24 and 36 months; measured against the
   average of all stocks in the test over the same months.
 * Main question, main horizons: 'both' against 'market model only' at 24 and 36 months.
+* With a limit (a pilot) only the data check is printed, no returns, so faults are fixed without seeing the outcome.
 * Checked on halves: earlier and later months, and two random halves of the stocks.
 """
 
@@ -68,6 +69,27 @@ def split_history(yf, ticker):
         return None
 
 
+def held_on(series, days):
+    """``series`` as last known on each of ``days``."""
+
+    series = series[~series.index.duplicated(keep="last")]
+    return series.reindex(series.index.union(days)).ffill().reindex(days)
+
+
+def data_check(samples):
+    """What the owner values rest on, without a word about returns: used to find faults before the test is run."""
+
+    samples = samples.assign(eps_ratio=samples["filed_eps"] / samples["ttm_eps"].where(samples["ttm_eps"].abs() > 0.2))
+    show("Data check: each stock's latest month", samples.groupby("ticker").tail(1)[
+        ["ticker", "month", "close", "bear", "base", "bull", "zone", "owner_eps", "filed_eps", "ttm_eps", "net_margin", "owner_margin",
+         "margin_swing", "growth", "roic", "asset_age", "upkeep_share"]])
+    per = samples.groupby("ticker").agg(months=("month", "size"), valued=("base", "count"), eps_ratio=("eps_ratio", "median"),
+                                        eps_low=("eps_ratio", lambda x: x.quantile(0.05)), eps_high=("eps_ratio", lambda x: x.quantile(0.95)))
+    show("Data check: few months valued", per[per["valued"] < 0.6 * per["months"]].reset_index())
+    show("Data check: filed EPS far from reported EPS (share count or split fault?)",
+         per[(per["eps_ratio"] < 0.6) | (per["eps_ratio"] > 1.5) | (per["eps_high"] > 4)].reset_index())
+
+
 def show(title, table):
     print(f"\n=== {title} ===")
     print(table.round(2).to_string(index=False))
@@ -80,6 +102,8 @@ def main():
     from analysis.premium_model import calibrate
     from analysis.valuation_model import model_params, run_model
 
+    pd.set_option("display.width", 260)
+    pd.set_option("display.max_rows", 400)
     limit = int(sys.argv[1]) if len(sys.argv) > 1 else None
     app = app_functions()
     policy, _ = app["load_fred"]("DFF")
@@ -144,8 +168,13 @@ def main():
                 frame["gap"] = (history["premium"] - history["explained_premium"]).reindex(frame.index)
                 frame["model_to_price"] = (result["daily"]["model_price"] / result["daily"]["close"]).reindex(frame.index)
             for column in ["owner_margin", "margin_swing", "growth", "roic", "asset_age"]:
-                held = owner[column][~owner.index.duplicated(keep="last")]
-                frame[column] = held.reindex(held.index.union(frame.index)).ffill().reindex(frame.index)
+                frame[column] = held_on(owner[column], frame.index)
+            # Data check: the filings' earnings per share against the reported EPS the app uses.
+            ttm = inputs.quarters["EPS"].dropna().rolling(4).sum()
+            filed_eps = owner["net_income"] / owner["shares"]
+            frame["ttm_eps"], frame["filed_eps"] = held_on(ttm, frame.index), held_on(filed_eps, frame.index)
+            frame["net_margin"] = held_on(owner["net_income"] / owner["revenue"] * 100, frame.index)
+            frame["upkeep_share"] = held_on(owner["upkeep"] / owner["capex"] * 100, frame.index)
             frame = frame.join(later_returns(total, frame.index))
             frames.append(frame)
         except Exception as error:
@@ -157,14 +186,14 @@ def main():
     samples.index.name = "date"
     samples = samples.reset_index()
     samples.to_csv("validation_owner_samples.csv", index=False)
-    report(samples, left_out)
-
-
-def report(samples, left_out):
-    pd.set_option("display.width", 220)
-    pd.set_option("display.max_rows", 200)
     for why, names in left_out.items():
         print(f"Left out, {why}: {len(names)}: {' '.join(names)}")
+    data_check(samples)
+    if not limit:
+        report(samples)
+
+
+def report(samples):
     samples = add_excess(samples)
     has_owner = samples["base"].notna()
     samples["owner_cheap"] = (samples["close"] < samples["bear"]).where(has_owner)
