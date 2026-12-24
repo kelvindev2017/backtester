@@ -26,6 +26,7 @@ jobs:
           CHECK: ${{ inputs.check }}
           LIMIT: ${{ inputs.limit }}
         run: |
+          set -o pipefail
           case "$CHECK" in
             growth) script=validate_fundamental_pe.py ;;
             owner) script=validate_owner_value.py ;;

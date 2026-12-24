@@ -3,7 +3,7 @@
 
 The rules were fixed before the first run and nothing here is fitted to returns:
 
-* Universe: the S&P 500 as it stood on 1 January 2014, rebuilt from Wikipedia's list of changes, less financials
+* Universe: the S&P 500 as it stood on 1 January 2014, from Wikipedia's page of that day, less financials
   (owner earnings mean little for a bank). Not today's members, which would test only the winners. Companies since
   taken over or gone have no Yahoo prices; they are counted and named, because what is left still leans to survivors.
 * Each month-end from 2014: the owner value from SEC filings as they stood that day (restatements only from their own
@@ -32,38 +32,33 @@ from analysis.cheap_signals import (HORIZONS, add_excess, difference_table, grou
 from analysis.owner_value import current_shares, filing_states, value_history, value_inputs  # noqa: E402
 
 UNIVERSE_DAY = pd.Timestamp("2014-01-01")
-# The same company under a new symbol (Wikipedia lists the change as a removal and an addition, or not at all).
+# The same company under a new symbol.
 RENAMED = {"FB": "META", "ANTM": "ELV", "WLP": "ELV", "PCLN": "BKNG", "CBG": "CBRE", "KORS": "CPRI", "COH": "TPR",
            "HRS": "LHX", "SYMC": "GEN", "TMK": "GL", "WYN": "TNL", "BLL": "BALL", "PKI": "RVTY", "ABC": "COR",
            "FLT": "CPAY", "WLTW": "WTW", "DISCA": "WBD", "HCP": "DOC", "LUK": "JEF", "JEC": "J",
-           "ADS": "BFH", "LB": "BBWI", "GPS": "GAP", "RE": "EG", "PX": "LIN", "BRK.B": "BRK-B",
-           "BF.B": "BF-B", "CTL": "LUMN", "MMC": "MRSH", "FI": "FISV"}
+           "ADS": "BFH", "LB": "BBWI", "GPS": "GAP", "RE": "EG", "PX": "LIN",
+           "CTL": "LUMN", "MMC": "MRSH", "FI": "FISV"}
 
 
 def universe():
-    """Tickers in the S&P 500 on UNIVERSE_DAY: today's list with every later change undone, newest first."""
+    """Tickers in the S&P 500 on UNIVERSE_DAY: the table in Wikipedia's page as it stood that day."""
 
     import requests
     from io import StringIO
 
-    page = requests.get("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
-                        headers={"User-Agent": "StreamlitBacktester/1.0 kelvin@example.com"}, timeout=30).text
-    tables = pd.read_html(StringIO(page))
-    members = set(tables[0]["Symbol"].astype(str))
-    changes = next(table for table in tables[1:] if any("Removed" in str(column) for column in table.columns))
-    changes.columns = [" ".join(dict.fromkeys(str(part) for part in column)) if isinstance(column, tuple) else str(column)
-                       for column in changes.columns]
-    column = lambda *words: next(c for c in changes.columns if all(word in c for word in words))
-    dates = pd.to_datetime(changes[column("Date")], errors="coerce")
-    added, removed = changes[column("Added", "Ticker")], changes[column("Removed", "Ticker")]
-    for at in dates.sort_values(ascending=False, kind="stable").index:
-        if pd.isna(dates[at]) or dates[at] <= UNIVERSE_DAY:
-            continue
-        if isinstance(added[at], str):
-            members.discard(added[at].strip())
-        if isinstance(removed[at], str):
-            members.add(removed[at].strip())
-    return sorted({RENAMED.get(symbol, symbol).replace(".", "-") for symbol in members})
+    wiki, agent = "https://en.wikipedia.org/w/", {"User-Agent": "StreamlitBacktester/1.0 kelvin@example.com"}
+    query = requests.get(wiki + "api.php", headers=agent, timeout=30, params={
+        "action": "query", "prop": "revisions", "titles": "List of S&P 500 companies", "rvlimit": 1, "redirects": 1,
+        "rvstart": f"{UNIVERSE_DAY:%Y-%m-%dT00:00:00Z}", "rvdir": "older", "rvprop": "ids|timestamp", "format": "json"}).json()
+    revision = next(iter(query["query"]["pages"].values()))["revisions"][0]
+    page = requests.get(wiki + "index.php", params={"oldid": revision["revid"]}, headers=agent, timeout=60).text
+    table = max(pd.read_html(StringIO(page)), key=len)
+    column = next(c for c in table.columns if "ticker" in str(c).lower() or "symbol" in str(c).lower())
+    symbols = {str(symbol).strip() for symbol in table[column].dropna()}
+    print(f"Wikipedia's page as of {revision['timestamp']}: {len(symbols)} symbols")
+    if not 450 <= len(symbols) <= 520:
+        raise RuntimeError("that does not look like the S&P 500")
+    return sorted({RENAMED.get(symbol, symbol).replace(".", "-") for symbol in symbols})
 
 
 def split_history(yf, ticker):

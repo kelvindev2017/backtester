@@ -196,6 +196,50 @@ def _state(known, end):
     return state
 
 
+STATEMENT_ROWS = {
+    "Net_Income": ("income", ["Net Income Common Stockholders", "Net Income"]),
+    "Revenue": ("income", ["Total Revenue", "Operating Revenue"]),
+    "Gross_Profit": ("income", ["Gross Profit"]),
+    "Cost": ("income", ["Cost Of Revenue", "Reconciled Cost Of Revenue"]),
+    "Interest": ("income", ["Interest Expense", "Interest Expense Non Operating"]),
+    "DA": ("cash", ["Depreciation And Amortization", "Depreciation Amortization Depletion"]),
+    "Amortization": ("cash", ["Amortization Of Intangibles", "Amortization Cash Flow"]),
+    "CapEx": ("cash", ["Purchase Of PPE", "Capital Expenditure"]),
+    "PPE": ("balance", ["Net PPE"]),
+    "Accumulated_Depreciation": ("balance", ["Accumulated Depreciation"]),
+    "Receivables": ("balance", ["Accounts Receivable", "Receivables"]),
+    "Inventory": ("balance", ["Inventory"]),
+    "Payables": ("balance", ["Accounts Payable", "Payables"]),
+    "Cash": ("balance", ["Cash Cash Equivalents And Short Term Investments", "Cash And Cash Equivalents"]),
+    "Debt": ("balance", ["Total Debt"]),
+}
+
+
+def statement_states(income, cash, balance, fx, shares, filed_after=90):
+    """The same table from Yahoo's yearly statements (one row per item, one column per fiscal year), for a company
+    without SEC quarterly filings. ``fx`` turns the reporting currency into the price's; ``shares``: the count the
+    price is per. The filing date is not known: ``filed_after`` days after the year end are assumed."""
+
+    frames = {"income": income, "cash": cash, "balance": balance}
+    columns = {}
+    for field, (name, labels) in STATEMENT_ROWS.items():
+        frame = frames[name]
+        for label in labels:
+            if frame is not None and label in frame.index:
+                line = frame.loc[label]
+                line = pd.to_numeric(line.iloc[0] if isinstance(line, pd.DataFrame) else line, errors="coerce").dropna()
+                if len(line):
+                    columns[field] = pd.Series(line.to_numpy(dtype=float) * fx, index=pd.to_datetime(line.index))
+                    break
+    if "Net_Income" not in columns or "Revenue" not in columns:
+        return pd.DataFrame(columns=["Period_End", *FIELDS])
+    out = pd.DataFrame(columns).reindex(columns=FIELDS).sort_index().dropna(subset=["Net_Income", "Revenue"])
+    out["Shares"] = float(shares)
+    out.insert(0, "Period_End", out.index)
+    out.index = out.index + pd.Timedelta(days=filed_after)
+    return out
+
+
 def current_shares(states, splits):
     """Share counts on today's split basis: a count filed before a split is multiplied by it. Counts filed in
     thousands or millions are put on the scale of the typical one."""
@@ -408,22 +452,23 @@ def implied_growth(row, close, yield_pct, params=None):
     return float(np.interp(close, values[at - 1:at + 1], grid[at - 1:at + 1]))
 
 
-def known_row(inputs, day):
-    """The row of ``inputs`` in force on ``day``: the last one filed before it (a filing can come after the close)."""
+def known_row(inputs, day, max_age=200):
+    """The row of ``inputs`` in force on ``day``: the last one filed before it (a filing can come after the close).
+
+    None when that is more than ``max_age`` days old: a filing is missing or unreadable, so there is no opinion."""
 
     known = inputs.loc[inputs.index < pd.Timestamp(day)]
-    # Results older than about half a year mean a filing is missing or unreadable: no opinion.
-    if known.empty or (pd.Timestamp(day) - known.index[-1]).days > 200:
+    if known.empty or (pd.Timestamp(day) - known.index[-1]).days > max_age:
         return None
     return known.iloc[-1]
 
 
-def value_history(inputs, days, close, yields=None, params=None):
+def value_history(inputs, days, close, yields=None, params=None, max_age=200):
     """Bear, base and bull value, owner earnings and the zone on each of ``days``, each from what was filed by then."""
 
     rows = {}
     for day in pd.DatetimeIndex(days):
-        row = known_row(inputs, day)
+        row = known_row(inputs, day, max_age)
         price = float(close.loc[:day].iloc[-1]) if len(close.loc[:day]) else np.nan
         if row is None:
             rows[day] = {"close": price}
