@@ -88,6 +88,25 @@ def explain(ticker, states, owner, splits, inputs):
     print("Reported EPS:", {f"{day:%Y-%m-%d}": eps for day, eps in inputs.quarters["EPS"].dropna().iloc[::6].items()})
 
 
+def labels(facts):
+    """The company's own labels for the figures the model needs, with the full-year amounts (in millions)."""
+
+    words = {"revenue": ("Revenue", "SalesRevenue"), "wear": ("Depreci", "Amortiz"), "spending": ("PaymentsTo", "PaymentsFor", "CapitalExp"),
+             "plant": ("PropertyPlant",)}
+    for kind, parts in words.items():
+        found = {}
+        for tag, body in facts["facts"].get("us-gaap", {}).items():
+            if not any(part in tag for part in parts):
+                continue
+            for row in body.get("units", {}).get("USD", []):
+                year = row["end"][:4]
+                if row.get("form") == "10-K" and year in ("2015", "2024") and (
+                        not row.get("start") or (pd.Timestamp(row["end"]) - pd.Timestamp(row["start"])).days > 340):
+                    found.setdefault(tag, {})[year] = round(row["val"] / 1e6)
+        top = sorted(found.items(), key=lambda item: -max(abs(v) for v in item[1].values()))[:9]
+        print(f"  {kind}: " + "; ".join(f"{tag} {values}" for tag, values in top))
+
+
 def data_check(samples):
     """What the owner values rest on, without a word about returns: used to find faults before the test is run."""
 
@@ -170,6 +189,7 @@ def main():
             owner["shares"] = current_shares(states, splits)
             if pilot and not pilot.isdigit():
                 explain(ticker, states, owner, splits, inputs)
+                labels(facts)
             close = inputs.close
             ends = close.loc["2013-12-31":].groupby(close.loc["2013-12-31":].index.to_period("M")).tail(1).index
             ends = ends[ends < pd.Timestamp.today().normalize() - pd.Timedelta(days=1)]
