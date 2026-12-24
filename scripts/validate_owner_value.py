@@ -30,7 +30,7 @@ warnings.filterwarnings("ignore")
 
 from analysis.cheap_signals import (HORIZONS, add_excess, difference_table, group_table, later_returns, monthly_rank,  # noqa: E402
                                     signal_group)
-from analysis.owner_value import current_shares, filing_states, value_history, value_inputs  # noqa: E402
+from analysis.owner_value import current_shares, filing_states, value_history, value_inputs, value_point, zone  # noqa: E402
 
 UNIVERSE_DAY = pd.Timestamp("2014-01-01")
 # The same company under a new symbol.
@@ -86,6 +86,30 @@ def explain(ticker, states, owner, splits, inputs):
     table["shares_now"] = owner["shares"].loc[yearly.index].to_numpy() / 1e6 if owner.index.is_unique else np.nan
     print(table.round(1).to_string())
     print("Reported EPS:", {f"{day:%Y-%m-%d}": eps for day, eps in inputs.quarters["EPS"].dropna().iloc[::6].items()})
+
+
+def as_the_app_shows(app, ticker, ten_year):
+    """Today's owner value through the app's own loader (a foreign filer reads Yahoo's yearly statements)."""
+
+    try:
+        states, source = app["load_owner_states"](ticker)
+        close = float(yf_close(ticker))
+        inputs = value_inputs(states)
+        inputs["shares"] = states["Shares"] * (states.attrs["home_price"] / close if states.attrs.get("home_price") else 1)
+        row = inputs.iloc[-1]
+        values = value_point(row, float(ten_year.iloc[-1]))
+        print(f"\n>>>>> {ticker} in the app: source {source}, close {close:.2f}, {zone(close, values)}, "
+              + ", ".join(f"{name} {value:.2f}" for name, value in values.items()))
+        print(states.drop(columns=["Period_End"]).div(1e6).round(2).dropna(axis=1, how="all").to_string())
+        print(row.astype(float).round(2).to_dict())
+    except Exception as error:
+        print(f"\n>>>>> {ticker} in the app: {type(error).__name__}: {error}")
+
+
+def yf_close(ticker):
+    import yfinance as yf
+
+    return yf.Ticker(ticker).history(period="5d", auto_adjust=False)["Close"].dropna().iloc[-1]
 
 
 def labels(facts):
@@ -163,6 +187,8 @@ def main():
     started = time.time()
     for number, ticker in enumerate(tickers):
         try:
+            if pilot and not pilot.isdigit():
+                as_the_app_shows(app, ticker, ten_year)
             cik = app["get_sec_cik"](ticker)
             if cik is None:
                 skip("no longer listed (taken over, merged or gone)", ticker)

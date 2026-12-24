@@ -4,7 +4,23 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
-STUDY = {"headline": "Pending.", "notes": "", "rows": [{"Group": "Both say cheap", "After 24 months": "pending"}]}
+# Result of scripts/validate_owner_value.py on 24 December 2026 (GitHub Actions run 51637429972), rules fixed beforehand.
+STUDY = {
+    "headline": "**Not proven.** Months in which both models said cheap did better on average after two years, but the lead rests on "
+                "a few big winners and is well within chance. Use it as a reason to look closer, not as a buy signal.",
+    "rows": [
+        {"Group": "Both say cheap", "12 months": "-0.9", "24 months": "+7.7", "36 months": "+6.5", "Beat the average, 24 m": "40%"},
+        {"Group": "Market model only", "12 months": "-1.2", "24 months": "-2.0", "36 months": "+2.8", "Beat the average, 24 m": "40%"},
+        {"Group": "Owner value only", "12 months": "-4.5", "24 months": "+0.3", "36 months": "-12.4", "Beat the average, 24 m": "37%"},
+        {"Group": "Neither", "12 months": "+2.7", "24 months": "+1.0", "36 months": "+0.1", "Beat the average, 24 m": "43%"},
+        {"Group": "Both, less market only", "12 months": "+0.3", "24 months": "+9.7", "36 months": "+3.6", "Beat the average, 24 m": ""}],
+    "notes": "Return in % points against the average of all stocks in the test over the same months, dividends included. "
+             "290 non-financial companies from the S&P 500 of January 2014, every month from December 2015 to November 2026. "
+             "The 9.7-point lead has a t-statistic of 0.9; about 2 is needed. "
+             "It was 21.6 points in one random half of the stocks and 2.9 in the other. "
+             "Only 4 separate two-year periods fit in the test, so it cannot rule out a real but modest edge either. "
+             "120 companies that were taken over or failed have no prices any more and are missing. "
+             "Owner value alone lagged: its cheap stocks trailed by 4.6 points after a year."}
 
 
 def study_table():

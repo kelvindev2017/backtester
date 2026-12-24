@@ -5951,7 +5951,7 @@ def render_owner_value(result, ticker, market_yield, calibration, params):
         both = market["side"] == "cheap" and now["zone"] == "cheap"
         agree = both or (market["side"] == "rich" and now["zone"] in ("full", "expensive"))
         st.markdown(f"Market model **{market['side']}**, {owner_text}: "
-                    + ("**both say cheap.**" if both else "both say it is not cheap." if agree else "**they disagree.**"))
+                    + ("**both say cheap.** That has no proven edge: see the backtest below." if both else "both say it is not cheap." if agree else "**they disagree.**"))
     caption("What owners could take out each year, valued without ever using the share price, so it can say the whole "
             "market is dear. The market premium model above only says whether this stock is cheap against how it is usually priced. "
             "The range is as wide as the company's own margin swings: an unpredictable business needs a lower price to count as cheap. "
