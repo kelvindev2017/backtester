@@ -4,7 +4,8 @@ income model, both as taught in corporate finance and CFA texts.
 Everything here is plain arithmetic on numbers passed in, so it can be tested without the internet. Money is per
 share in the price's currency; rates and growth are in % a year.
 
-- DCF (free cash flow to the firm): FCF grows at the stage-1 rate, fades in a straight line to the terminal rate,
+- DCF (free cash flow to the firm): FCF = operating cash flow - capital spending + interest x (1 - tax), so it is the
+  cash for lenders and shareholders together, as the WACC and the net debt taken off at the end assume. It grows at the stage-1 rate, fades in a straight line to the terminal rate,
   then grows at the terminal rate forever (Gordon growth). Each year is discounted at the WACC; the sum is the
   enterprise value, less net debt gives the equity value.
 - Residual income (Edwards-Bell-Ohlson): value = book value today + the present value of the earnings above what
@@ -176,6 +177,27 @@ def base_fcf(quarterly_fcf, yearly_fcf, choice):
     return np.nan, "no free cash flow"
 
 
+def base_interest(quarterly_fcf, yearly_fcf, quarterly_interest, yearly_interest, fcf_basis):
+    """(interest a year inside the cash flow of ``base_fcf``, what it is): over the same quarters or fiscal years as the
+    cash flow, else the last fiscal year that has it; 0 when no interest is reported."""
+
+    clean = lambda series: pd.Series(series, dtype=float).dropna().sort_index().abs()
+    quarterly, yearly = clean(quarterly_interest), clean(yearly_interest)
+    if fcf_basis.startswith("last 4 quarters"):
+        periods = pd.Series(quarterly_fcf, dtype=float).dropna().sort_index().tail(4).index
+        same = quarterly[quarterly.index.isin(periods)]
+        if len(same) == 4:
+            return float(same.sum()), "last 4 quarters"
+    elif fcf_basis.startswith("average"):
+        periods = pd.Series(yearly_fcf, dtype=float).dropna().sort_index().tail(3).index
+        same = yearly[yearly.index.isin(periods)]
+        if len(same):
+            return float(same.mean()), f"average of {len(same)} fiscal years"
+    if len(yearly):
+        return float(yearly.iloc[-1]), "last fiscal year"
+    return 0.0, "none reported"
+
+
 def payout_ratio(dividends, net_income):
     """Dividends paid / net income over the same period, held within 0-1; NaN when net income is not positive."""
 
@@ -204,7 +226,9 @@ def dcf_equations(result, inputs):
         f"Cost of debt = yield + spread = {i['yield']:.2f}% + {i['debt_spread']:.2f}% = {i['cost_debt']:.2f}%.",
         f"WACC = E/(D+E) x cost of equity + D/(D+E) x cost of debt x (1 - tax) = {i['we']:.2f} x {i['cost_equity']:.2f}% "
         f"+ {i['wd']:.2f} x {i['cost_debt']:.2f}% x (1 - {i['tax_rate'] / 100:.2f}) = {i['wacc']:.2f}%.",
-        f"FCF per share = (operating cash flow - capital spending) / shares = {_money(i['fcf0'])} ({i['fcf_basis']}).",
+        f"FCF per share = (operating cash flow - capital spending) / shares + interest per share x (1 - tax) = "
+        f"{_signed(i['fcf_after_interest'])} + {_money(i['interest'])} x (1 - {i['tax_rate'] / 100:.2f}) = {_money(i['fcf0'])} "
+        f"({i['fcf_basis']}).",
         f"Year 1 FCF = {_money(i['fcf0'])} x (1 + {first['Growth %']:.1f}%) = {_money(first['FCF'])}; "
         f"PV = {_money(first['FCF'])} / (1 + {i['wacc']:.2f}%)^1 = {_money(first['PV'])}.",
         f"Growth: {i['high_years']} years at {i['stage1']:.1f}%, then {i['fade_years']} years fading to "

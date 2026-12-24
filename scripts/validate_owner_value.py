@@ -106,6 +106,24 @@ def as_the_app_shows(app, ticker, ten_year):
         print(f"\n>>>>> {ticker} in the app: {type(error).__name__}: {error}")
 
 
+def dcf_cash_flow(app, ticker):
+    """The textbook DCF's yearly cash flow and the interest added back to it, in millions."""
+
+    from analysis.textbook_models import FCF_BASES, base_fcf, base_interest
+
+    try:
+        data = app["load_textbook_statements"](ticker)
+        for choice in FCF_BASES:
+            fcf, basis = base_fcf(data["quarterly_fcf"], data["yearly_fcf"], choice)
+            interest, covers = base_interest(data["quarterly_fcf"], data["yearly_fcf"], data["quarterly_interest"],
+                                             data["yearly_interest"], basis)
+            added = interest * 0.79 * data["fx"] / data["shares"]
+            print(f"+++++ {ticker}: {data['reporting_currency']} fcf {fcf / 1e6:,.0f} ({basis}), interest {interest / 1e6:,.0f} "
+                  f"({covers}), debt {data['debt'] / 1e6:,.0f}; per share {fcf * data['fx'] / data['shares']:.2f} + {added:.2f}")
+    except Exception as error:
+        print(f"+++++ {ticker}: {type(error).__name__}: {error}")
+
+
 def yf_close(ticker):
     import yfinance as yf
 
@@ -189,6 +207,7 @@ def main():
         try:
             if pilot and not pilot.isdigit():
                 as_the_app_shows(app, ticker, ten_year)
+                dcf_cash_flow(app, ticker)
             cik = app["get_sec_cik"](ticker)
             if cik is None:
                 skip("no longer listed (taken over, merged or gone)", ticker)
