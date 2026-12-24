@@ -234,7 +234,8 @@ Rerun: Actions > "Validate the valuation model on real stocks" > check = `owner`
 
 The **Textbook models for comparison** (`analysis/textbook_models.py`) are a reference only, not backtested: a two-stage DCF
 (free cash flow at the WACC, less net debt) and a residual income value, on the same yield and risk premium as this app's model.
-The DCF starts from reported cash flow after all capital spending; the owner-earnings value takes off only upkeep and charges
+The DCF starts from operating cash flow less all capital spending, plus interest after tax (unless an IFRS filer books interest
+under financing, where the cash flow is already before it); the owner-earnings value takes off only upkeep and charges
 growth separately, so the two can differ widely for a company that is investing heavily.
 
 "Last quarter" in the Last quarter vs forward table and beside the blocks ("last Q") is the last four quarters'

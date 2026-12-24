@@ -1356,7 +1356,35 @@ def test_owner_value_and_textbook_dcf_side_by_side(offline, monkeypatch):
     owner = lambda: {metric.label: metric.value for metric in app.metric}["Base value per share"]
     before = dcf(), owner()
     assert before[0] > 0 and float(before[1].replace(",", "")) > 0
+    # No interest is reported above: nothing is added back.
+    assert any("interest per share x (1 - tax) = 8.00 + 0.00 x" in element.value for element in app.markdown)
     # Each has its own settings: changing one leaves the other as it was.
     app.number_input(key="model_NVDA_tb_terminal_growth").set_value(0.5)
     open_tab(app, "Valuation Model")
     assert dcf() < before[0] and owner() == before[1]
+
+
+def test_textbook_statements_find_the_interest_in_the_cash_flow(offline, monkeypatch):
+    """US filers pay interest out of operating cash flow; an IFRS filer may book it under financing."""
+
+    quarters = pd.date_range(end=pd.Timestamp.today().normalize(), periods=4, freq="QE")[::-1]
+    frame = lambda rows: pd.DataFrame(rows, index=quarters).T
+    extra = {}
+
+    class WithInterest(FakeTicker):
+        def __init__(self, symbol):
+            super().__init__(symbol)
+            self.info = {**self.info, "sharesOutstanding": 100e6, "currency": "USD", "financialCurrency": "USD"}
+            self.quarterly_income_stmt = frame({"Net Income": [2e8] * 4, "Interest Expense": [5e7] * 4})
+            self.quarterly_cashflow = frame({"Operating Cash Flow": [3e8] * 4, "Capital Expenditure": [-1e8] * 4, **extra})
+            self.quarterly_balance_sheet = frame({"Common Stock Equity": [4e9] * 4, "Total Debt": [4e9] * 4})
+
+    monkeypatch.setattr(yf, "Ticker", WithInterest)
+    from scripts.validate_premium_model import app_functions
+
+    load = app_functions()["load_textbook_statements"]
+    assert load("US")["quarterly_interest"].sum() == 2e8
+    extra["Interest Paid Cff"] = [-6e7] * 4
+    assert load("IFRS1")["quarterly_interest"].sum() == 0
+    extra["Interest Paid Cfo"] = [-1e7] * 4
+    assert load("IFRS2")["quarterly_interest"].sum() == 4e7

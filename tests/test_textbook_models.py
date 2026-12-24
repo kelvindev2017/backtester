@@ -62,12 +62,33 @@ def test_base_fcf_and_payout():
     assert np.isclose(tb.per_share(1000, 0.5, 100), 5)
 
 
+def test_interest_covers_the_same_periods_as_the_cash_flow():
+    quarters, years = pd.date_range("2025-03-31", periods=5, freq="QE"), pd.date_range("2022-12-31", periods=4, freq="YE")
+    fcf_q, fcf_y = pd.Series(1.0, index=quarters), pd.Series(4.0, index=years)
+    paid_q, paid_y = pd.Series([9, 1, 2, 3, 4.0], index=quarters), pd.Series([9, -10, -20, -30.0], index=years)
+    interest = lambda q, y, basis: tb.base_interest(fcf_q, fcf_y, q, y, basis)
+    assert interest(paid_q, paid_y, "last 4 quarters") == (10.0, "last 4 quarters")
+    assert interest(paid_q, paid_y, "average of the last 3 fiscal years")[0] == 20
+    # A quarter without its interest: the last fiscal year, not three quarters passed off as a year.
+    assert interest(paid_q.drop(quarters[2]), paid_y, "last 4 quarters") == (30.0, "last fiscal year")
+    assert interest([], [], "last 4 quarters") == (0.0, "none reported")
+
+
+def test_debt_does_not_change_the_value_of_the_firm():
+    # No growth, and debt that costs what the firm earns, untaxed: 100 a year at 10% is worth 1,000 however it is financed.
+    free = tb.dcf_value(100, [0], 10, 0, 0)["value"]
+    after_interest, interest = 60, 40  # debt of 400 at 10%
+    assert np.isclose(free, 1000)
+    assert np.isclose(tb.dcf_value(after_interest + interest, [0], 10, 0, 400)["value"], free - 400)
+
+
 def test_equations_name_the_numbers():
     dcf = tb.dcf_value(10, [5, 5], 10, 2, -3)
     inputs = {"yield": 4, "erp": 6, "cost_equity": 10, "debt_spread": 1.5, "cost_debt": 5.5, "we": 1, "wd": 0,
-              "tax_rate": 21, "wacc": 10, "fcf0": 10, "fcf_basis": "last 4 quarters", "high_years": 2, "fade_years": 0,
+              "tax_rate": 21, "wacc": 10, "fcf0": 10, "fcf_after_interest": 9.21, "interest": 1, "fcf_basis": "last 4 quarters", "high_years": 2, "fade_years": 0,
               "stage1": 5, "terminal": 2}
     lines = tb.dcf_equations(dcf, inputs)
+    assert any("9.21 + 1.00 x (1 - 0.21) = 10.00" in line for line in lines)
     assert any("(-3.00)" in line and f"{dcf['value']:,.2f}" in line for line in lines)
     ri = tb.residual_income_value(50, 10, [0, 0], 0.5, 10, 0.6)
     assert tb.residual_income_equations(ri, {**inputs, "persistence": 0.6})[-1].endswith(f"{ri['value']:,.2f}.")

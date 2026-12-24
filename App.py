@@ -6163,6 +6163,19 @@ def load_textbook_statements(symbol):
     quarterly_fcf, yearly_fcf = fcf(quarterly_cash), fcf(yearly_cash)
     if balance.empty and quarterly_fcf.empty and yearly_fcf.empty:
         raise ValueError(f"Yahoo returned no statements for {symbol}")
+
+    def interest(cash, earnings):
+        """Interest inside the operating cash flow. IFRS filers may book interest paid under financing instead: then the
+        operating cash flow is already before interest and there is nothing to add back."""
+
+        operating = extract_statement_row(cash, ["Interest Paid Cfo"]).dropna()
+        financing = extract_statement_row(cash, ["Interest Paid Cff"]).dropna()
+        if (operating != 0).any():
+            return operating.abs()
+        if (financing != 0).any():
+            return financing * 0.0
+        return extract_statement_row(earnings, ["Interest Expense", "Interest Expense Non Operating"]).dropna().abs()
+
     dividends_q = extract_statement_row(quarterly_cash, ["Cash Dividends Paid", "Common Stock Dividend Paid"]).dropna()
     income_q = extract_statement_row(income, ["Net Income Common Stockholders", "Net Income"]).dropna()
     if len(dividends_q) >= 4 and len(income_q) >= 4:
@@ -6189,6 +6202,7 @@ def load_textbook_statements(symbol):
     shares = info.get("sharesOutstanding") or info.get("impliedSharesOutstanding")
     return {
         "quarterly_fcf": quarterly_fcf, "yearly_fcf": yearly_fcf,
+        "quarterly_interest": interest(quarterly_cash, income), "yearly_interest": interest(yearly_cash, yearly_income),
         "equity": last(balance, ["Common Stock Equity", "Stockholders Equity"]),
         "debt": last(balance, ["Total Debt"]),
         "cash": last(balance, ["Cash Cash Equivalents And Short Term Investments", "Cash And Cash Equivalents"]),
@@ -6267,7 +6281,11 @@ def render_textbook_models(result, ticker, settings):
 
     # DCF on free cash flow to the firm, discounted at the WACC.
     fcf_total, fcf_basis = textbook.base_fcf(data["quarterly_fcf"], data["yearly_fcf"], settings["tb_fcf_base"])
-    fcf0 = textbook.per_share(fcf_total, fx, shares)
+    interest_total, interest_basis = textbook.base_interest(data["quarterly_fcf"], data["yearly_fcf"], data["quarterly_interest"],
+                                                            data["yearly_interest"], fcf_basis)
+    after_interest = textbook.per_share(fcf_total, fx, shares)
+    interest = textbook.per_share(interest_total, fx, shares)
+    fcf0 = after_interest + interest * (1 - float(settings["tb_tax_rate"]) / 100)
     debt = textbook.per_share(data["debt"], fx, shares)
     cash = textbook.per_share(data["cash"], fx, shares)
     net_debt = (debt if np.isfinite(debt) else 0.0) - (cash if np.isfinite(cash) else 0.0)
@@ -6278,7 +6296,8 @@ def render_textbook_models(result, ticker, settings):
     common = {"yield": yield_pct, "erp": erp, "cost_equity": cost_equity, "high_years": high, "fade_years": fade,
               "stage1": stage1, "terminal": terminal}
     dcf_inputs = {**common, "debt_spread": float(settings["tb_debt_spread"]), "cost_debt": cost_debt, "we": we, "wd": wd,
-                  "tax_rate": float(settings["tb_tax_rate"]), "wacc": rate, "fcf0": fcf0, "fcf_basis": fcf_basis}
+                  "tax_rate": float(settings["tb_tax_rate"]), "wacc": rate, "fcf0": fcf0, "fcf_basis": fcf_basis,
+                  "fcf_after_interest": after_interest, "interest": interest}
 
     # Residual income on book value, with next year's EPS from the model.
     book0 = textbook.per_share(data["equity"], fx, shares)
@@ -6316,7 +6335,10 @@ def render_textbook_models(result, ticker, settings):
 
     with st.expander("Textbook DCF: equations and inputs", expanded=False):
         textbook_inputs_table([
-            ("Free cash flow per share (" + fcf_basis + ")", f"{fcf0:,.2f}" if np.isfinite(fcf0) else MISSING, textbook.REPORT),
+            ("Free cash flow per share, after interest (" + fcf_basis + ")",
+             f"{after_interest:,.2f}" if np.isfinite(after_interest) else MISSING, textbook.REPORT),
+            ("Interest per share (" + interest_basis + ")", f"{interest:,.2f}" if np.isfinite(interest) else MISSING, textbook.REPORT),
+            ("Tax rate %", f"{float(settings['tb_tax_rate']):.0f}", textbook.MODEL),
             ("Debt per share", f"{debt:,.2f}" if np.isfinite(debt) else MISSING, textbook.REPORT),
             ("Cash and short-term investments per share", f"{cash:,.2f}" if np.isfinite(cash) else MISSING, textbook.REPORT),
             ("N-year yield %", f"{yield_pct:.2f}", textbook.MODEL),
@@ -6333,9 +6355,9 @@ def render_textbook_models(result, ticker, settings):
                                         "FCF": st.column_config.NumberColumn(format="%.2f"),
                                         "Discount factor": st.column_config.NumberColumn(format="%.3f"),
                                         "PV": st.column_config.NumberColumn(format="%.2f")})
-        caption("Free cash flow is operating cash flow less capital spending, discounted at the WACC, and net debt comes off. "
-                "Reported operating cash flow is already after interest, which is not added back here, so the DCF runs "
-                "low for a company with much debt. "
+        caption("Free cash flow is operating cash flow less capital spending, with the interest after tax added back: "
+                "it belongs to lenders and shareholders together, is discounted at the WACC, and then net debt comes off. "
+                "Nothing is added back when no interest is reported or when it is booked under financing (some IFRS companies). "
                 "Debt is weighted at book value, the shares at the close. "
                 "Stock-based pay is not taken off the cash flow, as in most textbooks; it makes the DCF run high for "
                 "a big payer. "
