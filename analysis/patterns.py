@@ -388,6 +388,92 @@ def macd_bollinger_quality(row, close, direction, ma_period=20):
     return 0.0, details, float(row["Trigger_Up"])
 
 
+def detect_macd_divergence(df, rise_days=2, low_days=3, wait_days=15, stop_pct=0.0, volume_period=50,
+                           atr_period=14):
+    """Early MACD golden-cross buy on a bullish divergence (tested 2026-12), long only.
+
+    After a dead cross (the MACD(12, 26, 9) histogram turns negative), buy at the close when the histogram has risen
+    ``rise_days`` days in a row (the gap between MACD and its signal line is closing) and, within the last
+    ``low_days`` days, price made its lowest low since the dead cross *after* the histogram's lowest point: price
+    still falls while the MACD gap already closes. The buy comes before the golden cross.
+
+    ``Exit_Long`` marks the next dead cross after the golden cross, and while no golden cross has come yet, the
+    histogram making a new low since the dead cross (the gap widens again) or ``wait_days`` days passing since the
+    latest buy signal in this negative stretch. ``stop_pct`` (0 = off) is applied by the Backtest's position engine.
+    """
+
+    close = df["Close"]
+    hist = macd_histogram(close)
+    h = hist.to_numpy(dtype=float)
+    lows = df["Low"].to_numpy(dtype=float) if "Low" in df else close.to_numpy(dtype=float)
+    n = len(df)
+    rise_days, low_days, wait_days = max(int(rise_days), 1), max(int(low_days), 0), max(int(wait_days), 1)
+    buy = np.zeros(n, dtype=bool)
+    exit_long = np.zeros(n, dtype=bool)
+    low_since = np.full(n, np.nan)
+    hist_low = np.full(n, np.nan)
+    start = None  # first bar of the current negative stretch (the dead cross)
+    hist_min = price_min = np.inf
+    hist_min_at = price_min_at = -1
+    last_buy = None
+    for i in range(n):
+        if not np.isfinite(h[i]):
+            continue
+        if h[i] >= 0:
+            start = None
+            continue
+        if start is None:  # dead cross: the histogram turns negative
+            start, last_buy = i, None
+            hist_min = price_min = np.inf
+            exit_long[i] = i > 0 and h[i - 1] >= 0
+        if h[i] < hist_min:
+            if hist_min < np.inf:
+                exit_long[i] = True  # the gap widens to a new low: the cross is not coming yet
+            hist_min, hist_min_at = h[i], i
+        if lows[i] <= price_min:
+            price_min, price_min_at = lows[i], i
+        low_since[i], hist_low[i] = price_min, hist_min
+        if last_buy is not None and i - last_buy >= wait_days:
+            exit_long[i] = True
+        rising = i - rise_days >= start and all(h[k] > h[k - 1] for k in range(i - rise_days + 1, i + 1))
+        just_turned = rising and (i - rise_days - 1 < 0 or h[i - rise_days] <= h[i - rise_days - 1])
+        if just_turned and price_min_at > hist_min_at and i - price_min_at <= low_days:
+            buy[i] = True
+            last_buy = i
+
+    result = pd.DataFrame(index=df.index)
+    result["Signal_Up"] = buy
+    result["Signal_Down"] = False
+    result["Exit_Long"] = exit_long
+    result["Trigger_Up"] = close
+    result["Trigger_Down"] = np.nan
+    stop = close * (1 - stop_pct / 100) if stop_pct else pd.Series(low_since, index=df.index)
+    result["Invalidation_Up"] = stop
+    result["Invalidation_Down"] = np.nan
+    result["MACD_Hist"] = hist
+    result["Hist_Low"] = hist_low
+    result["Low_Since_Cross"] = low_since
+    result["RVOL"] = relative_volume(df["Volume"], volume_period)
+    result["ATR"] = atr(df, atr_period)
+    result["Volume_Confirmed"] = True
+    return result
+
+
+def macd_divergence_quality(row, close, direction, wait_days=15):
+    """Describe an early MACD golden-cross buy. Scored neutrally: the rule takes every qualifying day."""
+
+    details = [
+        f"After a MACD dead cross the histogram is closing ({row['MACD_Hist']:+.2f}, up from its low "
+        f"{row['Hist_Low']:+.2f}) while price made a new low {row['Low_Since_Cross']:,.2f} after the histogram's "
+        "low: a bullish divergence, bought before the golden cross.",
+        f"Rule: sell at the next dead cross; before the golden cross, sell if the histogram makes a new low or no "
+        f"golden cross comes within {wait_days} days.",
+    ]
+    if np.isfinite(row["RVOL"]):
+        details.append(f"Volume was {row['RVOL']:.1f}x its 50-bar average.")
+    return 0.0, details, float(row["Trigger_Up"])
+
+
 # ============================================================
 # Moving-average rule (the Backtest tab's buy/sell rule)
 # ============================================================
@@ -524,9 +610,12 @@ def detect_signals(
     macd_widen_days=5,
     macd_widen_pct=10.0,
     macd_bb_std=2.0,
+    macd_rise_days=2,
+    macd_low_days=3,
+    macd_wait_days=15,
 ):
     """Dispatch to the detector for ``setup`` ("breakout", "pullback", "reversal", "day_breakout",
-    "macd_bollinger" or "ma_rule").
+    "macd_bollinger", "macd_divergence" or "ma_rule").
 
     ``lookback`` is the breakout range and the reversal breakdown range;
     ``trend_mid`` / ``trend_slow`` are the trend-filter moving averages of the
@@ -552,6 +641,9 @@ def detect_signals(
         return detect_macd_bollinger(df, macd_ma, stop_pct=macd_stop_pct, exit_on_ma_down=macd_exit_on_ma_down,
                                      widen_days=macd_widen_days, widen_pct=macd_widen_pct, bb_std=macd_bb_std,
                                      volume_period=volume_period)
+    if setup == "macd_divergence":
+        return detect_macd_divergence(df, macd_rise_days, macd_low_days, macd_wait_days, stop_pct=macd_stop_pct,
+                                      volume_period=volume_period)
     if setup == "reversal":
         return detect_reversals(df, lookback, mid=trend_mid, slow=trend_slow, volume_period=volume_period)
     return detect_breakouts(df, lookback, volume_period=volume_period, volume_multiple=volume_multiple,

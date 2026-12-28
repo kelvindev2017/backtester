@@ -839,6 +839,22 @@ def test_macd_bollinger_signal_rule(offline):
     assert not app.exception, app.exception
 
 
+def test_macd_divergence_signal_rule(offline):
+    app = open_tab(start_app(), "Backtest")
+    next(box for box in app.selectbox if box.label == "Signal rule").select(
+        "Early MACD golden cross (buy a bullish divergence after a dead cross)")
+    open_tab(app, "Backtest")
+    assert not app.exception, app.exception
+    next(box for box in app.number_input if box.key == "macd_wait_days").set_value(20).run()
+    assert not app.exception, app.exception
+    assert any("within 20 days" in caption.value for caption in app.caption)
+    assert any("Early MACD golden cross" in element.value for element in app.info)
+    open_tab(app, "Signal Analysis & Trade Plan")
+    assert not app.exception, app.exception
+    open_tab(app, "Validate")
+    assert not app.exception, app.exception
+
+
 def test_stock_fundamentals_without_earnings_dates(offline, monkeypatch):
     # Yahoo rate limits the earnings calendar and the SEC is unreachable: a note instead of a table, no crash.
     class NoEarningsDates(FakeTickerWithRevenue):

@@ -73,6 +73,12 @@ SEARCH_SPACES = {
         Param("macd_stop_pct", "Stop % below entry", "float", 0.0, 15.0, 0.5),
         Param("macd_cooldown", "Days to wait after a sell", "int", 0, 10, 1),
     )),
+    "macd_divergence": SearchSpace((
+        Param("macd_rise_days", "Histogram rising days", "int", 1, 5, 1),
+        Param("macd_low_days", "New price low within days", "int", 1, 10, 1),
+        Param("macd_wait_days", "Days to wait for the golden cross", "int", 5, 40, 1),
+        Param("macd_div_stop_pct", "Stop % below entry", "float", 0.0, 15.0, 0.5),
+    )),
 }
 
 # The score is a weighted sum of these terms, each measured over the tuning period. Max drawdown enters as a penalty.
