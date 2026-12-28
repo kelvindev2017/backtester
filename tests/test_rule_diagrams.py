@@ -1,7 +1,8 @@
 import pytest
 
 from analysis.rule_diagrams import (
-    breakout_figure, day_breakout_figure, ma_rule_figure, macd_bollinger_figure, pullback_figure, reversal_figure,
+    breakout_figure, day_breakout_figure, ma_rule_figure, macd_bollinger_figure, macd_divergence_figure,
+    pullback_figure, reversal_figure,
 )
 
 
@@ -9,7 +10,8 @@ def texts(fig):
     return " ".join(annotation.text for annotation in fig.layout.annotations)
 
 
-@pytest.mark.parametrize("make", [ma_rule_figure, breakout_figure, pullback_figure, reversal_figure, macd_bollinger_figure])
+@pytest.mark.parametrize("make", [ma_rule_figure, breakout_figure, pullback_figure, reversal_figure, macd_bollinger_figure,
+                                  macd_divergence_figure])
 def test_every_rule_has_a_buy_illustration(make):
     fig = make()
     assert "BUY" in texts(fig)
@@ -45,3 +47,9 @@ def test_macd_bollinger_labels_follow_the_settings():
 
 def test_macd_bollinger_shows_the_widening_setting():
     assert "Bands 15% wider<br>than 3 day(s) before" in texts(macd_bollinger_figure(20, 3.0, False, 15, 3))
+
+
+def test_macd_divergence_labels_follow_the_settings():
+    text = texts(macd_divergence_figure(3, 5, 20, 4.0))
+    assert "histogram up<br>3 day(s)" in text and "within<br>5 day(s)" in text and "none in 20 days" in text
+    assert "Stop 4% below entry" in text and "Stop" not in texts(macd_divergence_figure())

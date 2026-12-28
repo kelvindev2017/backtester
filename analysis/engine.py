@@ -29,6 +29,7 @@ from analysis.patterns import (
     breakout_quality,
     day_breakout_quality,
     macd_bollinger_quality,
+    macd_divergence_quality,
     detect_breakouts,
     detect_signals,
     historical_edge_score,
@@ -73,6 +74,9 @@ class AnalysisSettings:
     macd_widen_days: int = 5
     macd_widen_pct: float = 10.0
     macd_bb_std: float = 2.0
+    macd_rise_days: int = 2
+    macd_low_days: int = 3
+    macd_wait_days: int = 15
 
     def detector_kwargs(self):
         """Keyword arguments for ``detect_signals`` beyond setup, lookback and volume multiple."""
@@ -93,6 +97,9 @@ class AnalysisSettings:
             "macd_widen_days": self.macd_widen_days,
             "macd_widen_pct": self.macd_widen_pct,
             "macd_bb_std": self.macd_bb_std,
+            "macd_rise_days": self.macd_rise_days,
+            "macd_low_days": self.macd_low_days,
+            "macd_wait_days": self.macd_wait_days,
         }
 
 
@@ -126,6 +133,7 @@ SETUP_NAMES = {
     "reversal": ("reversal buy after breakdown at", "-"),
     "day_breakout": ("day breakout above", "-"),
     "macd_bollinger": ("MACD + Bollinger buy at", "-"),
+    "macd_divergence": ("early MACD golden-cross buy at", "-"),
     "ma_rule": ("MA rule buy at", "MA rule sell at"),
 }
 
@@ -218,6 +226,12 @@ def analyze(
                 f"{settings.macd_widen_days} day(s) before, and a close above the rising "
                 f"{settings.macd_ma}-day SMA (currently {last['SMA']:,.2f})."
             )
+        elif settings.setup == "macd_divergence":
+            report.headline = (
+                f"No early MACD golden-cross buy in the last {settings.signal_window} bars. A BUY needs, after a dead "
+                f"cross, the MACD histogram rising {settings.macd_rise_days} day(s) in a row while price made a new low "
+                f"after the histogram's low, within the last {settings.macd_low_days} day(s)."
+            )
         elif settings.setup == "pullback":
             report.headline = (
                 f"No pullback entry in the last {settings.signal_window} bars. A BUY needs an uptrend ({settings.trend_mid}-bar "
@@ -284,6 +298,14 @@ def analyze(
             f"{trigger:,.2f}, invalidated below {signal['invalidation']:,.2f}."
         )
         quality_metrics = {"Band width": float(signal_row["BB_Width"]), "RVOL": float(signal_row["RVOL"])}
+    elif settings.setup == "macd_divergence":
+        quality, quality_details, trigger = macd_divergence_quality(signal_row, signal_close, direction,
+                                                                    settings.macd_wait_days)
+        signal_text = (
+            f"Early MACD golden-cross buy on {signal['date']:%Y-%m-%d} ({signal['bars_ago']} bar(s) ago) at "
+            f"{trigger:,.2f}, invalidated below {signal['invalidation']:,.2f}."
+        )
+        quality_metrics = {"MACD histogram": float(signal_row["MACD_Hist"]), "RVOL": float(signal_row["RVOL"])}
     elif settings.setup == "pullback":
         quality, quality_details, trigger = pullback_quality(signal_row, signal_close, direction)
         signal_text = (
@@ -403,7 +425,7 @@ def analyze(
         entry = float(daily["Close"].iloc[-1])
         entry_basis = "last daily close (indicative - final entry comes from the intraday trigger)"
 
-    if settings.setup in ("pullback", "reversal", "day_breakout", "macd_bollinger", "ma_rule"):
+    if settings.setup in ("pullback", "reversal", "day_breakout", "macd_bollinger", "macd_divergence", "ma_rule"):
         # The pullback / signal-bar extreme is the level that invalidates the setup.
         invalidation = signal["invalidation"]
         broken_level = PriceZone(

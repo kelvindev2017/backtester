@@ -109,6 +109,7 @@ from analysis.rule_diagrams import (
     day_breakout_figure,
     ma_rule_figure,
     macd_bollinger_figure,
+    macd_divergence_figure,
     opening_bar_figure,
     pullback_figure,
     reversal_figure,
@@ -7420,6 +7421,7 @@ SETUP_OPTIONS = {
     "Reversal (buy a breakdown in an uptrend)": "reversal",
     "Day breakout (above the N-day high, hold on a top-third close)": "day_breakout",
     "MACD + Bollinger breakout (MACD turns up, bands widen, above a rising SMA)": "macd_bollinger",
+    "Early MACD golden cross (buy a bullish divergence after a dead cross)": "macd_divergence",
     "First-bar day trade (the first five-minute bar decides the day)": "opening_bar",
 }
 OPENING_BAR_RULE = next(label for label, setup in SETUP_OPTIONS.items() if setup == "opening_bar")
@@ -7479,6 +7481,7 @@ def strategy_settings(tab="Backtest"):
     macd_ma, macd_stop_pct, macd_exit_on_ma_down, macd_cooldown = 20, 3.0, False, 1
     day_stop_pct, day_breakeven_pct, day_intraday_stop = 3.0, 2.0, False
     macd_widen_days, macd_widen_pct, macd_bb_std = 5, 10.0, 2.0
+    macd_rise_days, macd_low_days, macd_wait_days = 2, 3, 15
     opening_bar = None
 
     with settings_panel("Signal"):
@@ -7586,6 +7589,35 @@ def strategy_settings(tab="Backtest"):
                 + f". Then wait {macd_cooldown} day(s) before the next buy. Long only, full position (the post's KD "
                 "add-on and 20% sizing are not simulated here)."
             )
+        elif setup == "macd_divergence":
+            div_columns = st.columns(2)
+            macd_rise_days = int(div_columns[0].number_input(
+                "MACD histogram rising this many days in a row", min_value=1, max_value=10, value=2, step=1,
+                key="macd_rise_days",
+                help="After a dead cross the histogram (MACD minus its signal line) is negative. Rising means the gap "
+                "is closing, so a golden cross may follow."))
+            macd_low_days = int(div_columns[1].number_input(
+                "Price's new low within this many days", min_value=0, max_value=20, value=3, step=1,
+                key="macd_low_days",
+                help="Price must have made its lowest low since the dead cross after the histogram's lowest point, "
+                "this recently: the bullish divergence. In testing this filter is what made the early buy pay."))
+            macd_wait_days = int(div_columns[0].number_input(
+                "Sell if no golden cross within this many days", min_value=1, max_value=60, value=15, step=1,
+                key="macd_wait_days"))
+            macd_stop_pct = float(div_columns[1].number_input(
+                "Stop: sell when the close is this % below the entry (0 = off)", min_value=0.0, max_value=30.0,
+                value=0.0, step=0.5, key="macd_div_stop_pct",
+                help="Off by default: in testing a stop made results worse."))
+            macd_cooldown = 0
+            caption(
+                f"Buy at the close, before the golden cross: after a MACD (12, 26, 9) dead cross, the histogram has "
+                f"risen {macd_rise_days} day(s) in a row and price made a new low since the dead cross after the "
+                f"histogram's low, within the last {macd_low_days} day(s). Sell / exit: the next dead cross; before "
+                f"the golden cross, sell if the histogram makes a new low or no golden cross comes within "
+                f"{macd_wait_days} days"
+                + (f", or a close {macd_stop_pct:g}% below the entry" if macd_stop_pct else "")
+                + ". Long only, full position."
+            )
         elif setup == "opening_bar":
             opening_bar = opening_bar_settings(account_size, bar_minutes)
         elif setup == "pullback":
@@ -7630,6 +7662,8 @@ def strategy_settings(tab="Backtest"):
             diagram = reversal_figure(breakout_lookback, trend_mid, trend_slow, max_hold_bars)
         elif setup == "macd_bollinger":
             diagram = macd_bollinger_figure(macd_ma, macd_stop_pct, macd_exit_on_ma_down, macd_widen_pct, macd_widen_days)
+        elif setup == "macd_divergence":
+            diagram = macd_divergence_figure(macd_rise_days, macd_low_days, macd_wait_days, macd_stop_pct)
         elif setup == "opening_bar":
             diagram = opening_bar_figure(opening_bar.min_move, opening_bar.skip_bars, opening_bar.exit_mode,
                                          opening_bar.bar_minutes, opening_bar.custom_exit)
@@ -7640,10 +7674,11 @@ def strategy_settings(tab="Backtest"):
         # The Backtest is long only and the reversal and day-breakout rules have no short side. The first-bar day
         # trade has its own short setting.
         allow_short = bool(st.session_state.get("allow_short", False))
-        if tab != "Backtest" and setup not in ("reversal", "day_breakout", "macd_bollinger", "opening_bar"):
+        if tab != "Backtest" and setup not in ("reversal", "day_breakout", "macd_bollinger", "macd_divergence",
+                                                    "opening_bar"):
             allow_short = st.checkbox("Allow short trades (otherwise sell signals mean exit)", value=False,
                                       key="allow_short")
-        elif setup in ("reversal", "day_breakout", "macd_bollinger", "opening_bar"):
+        elif setup in ("reversal", "day_breakout", "macd_bollinger", "macd_divergence", "opening_bar"):
             allow_short = False
 
     commission_plan, slippage = "tiered", 0.01
@@ -7713,6 +7748,9 @@ def strategy_settings(tab="Backtest"):
         macd_widen_days=macd_widen_days,
         macd_widen_pct=macd_widen_pct,
         macd_bb_std=macd_bb_std,
+        macd_rise_days=macd_rise_days,
+        macd_low_days=macd_low_days,
+        macd_wait_days=macd_wait_days,
     )
     risk_settings = RiskSettings(
         account_equity=float(account_size),
@@ -7773,7 +7811,7 @@ def rule_conditions(df, s):
 def run_rule_positions(df, buy_condition, sell_condition, s):
     """The position engine with the rule's own time exit, stop and wait after a sell."""
 
-    macd_rule = s.setup == "macd_bollinger"
+    macd_rule = s.setup in ("macd_bollinger", "macd_divergence")
     day_rule = s.setup == "day_breakout"
     stop_pct = s.macd_stop_pct if macd_rule else getattr(s, "day_stop_pct", 0.0) if day_rule else 0.0
     result = run_position_engine(df, buy_condition, sell_condition,
@@ -7810,6 +7848,9 @@ def strategy_with_params(s, params):
             s.max_hold_bars = int(value)
         elif key == "macd_cooldown":
             s.macd_cooldown = int(value)
+        elif key == "macd_div_stop_pct":
+            s.macd_stop_pct = float(value)
+            settings["macd_stop_pct"] = float(value)
         elif key in ("day_breakout_stop_pct", "day_breakout_breakeven_pct"):
             setattr(s, "day_stop_pct" if key == "day_breakout_stop_pct" else "day_breakeven_pct", float(value))
         else:
@@ -8329,6 +8370,8 @@ def current_param_values(s, space):
         "pullback_bars": settings.pullback_bars, "min_depth_atr": settings.min_depth_atr,
         "macd_ma": s.macd_ma, "macd_widen_pct": settings.macd_widen_pct, "macd_widen_days": settings.macd_widen_days,
         "macd_stop_pct": s.macd_stop_pct, "macd_cooldown": s.macd_cooldown,
+        "macd_rise_days": settings.macd_rise_days, "macd_low_days": settings.macd_low_days,
+        "macd_wait_days": settings.macd_wait_days, "macd_div_stop_pct": s.macd_stop_pct,
         "day_breakout_stop_pct": getattr(s, "day_stop_pct", 0.0),
         "day_breakout_breakeven_pct": getattr(s, "day_breakeven_pct", 0.0),
     }
@@ -8458,6 +8501,15 @@ def render_backtest(s):
                 f"Sells on the first close below the SMA {s.macd_ma}"
                 + (f" or a close {s.macd_stop_pct:g}% below the entry" if s.macd_stop_pct else "")
                 + f", then waits {s.macd_cooldown} day(s). Full position."
+            )
+        elif setup == "macd_divergence":
+            settings = s.signal_settings
+            rule_text = (
+                f"**BUY / SELL:** {setup_label} on {timeframe.lower()} bars, buying and selling at the close. "
+                f"Sells at the next MACD dead cross; before the golden cross, sells if the histogram makes a new low "
+                f"or no golden cross comes within {settings.macd_wait_days} days"
+                + (f", or on a close {s.macd_stop_pct:g}% below the entry" if s.macd_stop_pct else "")
+                + ". Full position."
             )
         elif setup == "day_breakout":
             rule_text = (

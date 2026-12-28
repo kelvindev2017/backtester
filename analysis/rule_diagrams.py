@@ -349,3 +349,43 @@ def macd_bollinger_figure(ma_period=20, stop_pct=3.0, exit_on_ma_down=False, wid
                          marker_color=[UP if v > 0 else DOWN for v in hist]), row=2, col=1)
     note(fig, entry + 1, 0, "MACD histogram<br>turns positive", UP, ax=-60, ay=-18, row=2, col=1)
     return finish(fig, height=340)
+
+
+def macd_divergence_figure(rise_days=2, low_days=3, wait_days=15, stop_pct=0.0):
+    """Early MACD golden cross: after a dead cross, buy when the histogram is closing while price still makes a new
+    low (a bullish divergence); sell at the next dead cross."""
+
+    # A rally, a sharp drop (dead cross), a slower slide to a lower low, then the rally that brings the golden cross.
+    closes = np.r_[np.linspace(100, 106, 7), [104.0, 101.5, 99.5, 98.8, 98.4, 98.1, 97.6, 97.2],
+                   [98.6, 100.4, 102.0, 103.4, 104.4, 104.9, 104.6, 103.2, 101.6]]
+    frame = bars_from_closes(closes, wick=0.5)
+    close = frame["Close"]
+    macd = close.ewm(span=4, adjust=False).mean() - close.ewm(span=9, adjust=False).mean()
+    hist = (macd - macd.ewm(span=3, adjust=False).mean()).to_numpy()
+    lows = frame["Low"].to_numpy()
+    dead = next(i for i in range(1, len(hist)) if hist[i] < 0 <= hist[i - 1])
+    hist_low = dead + int(np.argmin(hist[dead:dead + 6]))
+    price_low = hist_low + 1 + int(np.argmin(lows[hist_low + 1:hist_low + 8]))
+    entry = next(i for i in range(hist_low + 2, len(hist)) if hist[i] > hist[i - 1] > hist[i - 2] and i >= price_low)
+    golden = next(i for i in range(entry, len(hist)) if hist[i] > 0)
+    exit_index = next((i for i in range(golden + 1, len(hist)) if hist[i] <= 0), len(hist) - 1)
+
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32], vertical_spacing=0.04)
+    candles(fig, frame, row=1, col=1)
+    note(fig, price_low + 1, lows[price_low], f"New price low (within<br>{low_days} day(s) of the buy)", DOWN,
+         ax=-50, ay=35, row=1, col=1)
+    note(fig, entry + 1, close.iloc[entry], f"BUY at the close: histogram up<br>{rise_days} day(s), before the golden cross",
+         UP, ax=-30, ay=-60, row=1, col=1)
+    if stop_pct:
+        stop = close.iloc[entry] * (1 - stop_pct / 100)
+        fig.add_shape(type="line", x0=entry + 0.6, x1=len(frame) + 0.5, y0=stop, y1=stop,
+                      line=dict(color=DOWN, dash="dash"), row=1, col=1)
+        note(fig, len(frame) - 1, stop, f"Stop {stop_pct:g}% below entry", DOWN, arrow=False, yshift=-10, row=1, col=1)
+    note(fig, exit_index + 1, close.iloc[exit_index], "Next dead cross: sell", DOWN, ax=-40, ay=-40, row=1, col=1)
+
+    fig.add_trace(go.Bar(x=list(range(1, len(hist) + 1)), y=hist, showlegend=False, hoverinfo="skip",
+                         marker_color=[UP if v > 0 else DOWN for v in hist]), row=2, col=1)
+    note(fig, dead + 1, 0, "Dead cross", DOWN, ax=-25, ay=-22, row=2, col=1)
+    note(fig, hist_low + 1, hist[hist_low], "Histogram low<br>(before the price low)", DOWN, ax=-45, ay=8, row=2, col=1)
+    note(fig, golden + 1, 0, f"Golden cross<br>(sell if none in {wait_days} days)", UP, ax=-70, ay=-30, row=2, col=1)
+    return finish(fig, height=360)

@@ -670,3 +670,53 @@ def test_position_engine_intraday_stop_fills_at_stop_or_gap_open():
     gap = df.assign(Open=[100, 100, 96.8, 95])
     result = run_position_engine(gap, buy, sell, stop_pct=3.0, intraday_stop=True)
     assert result["Exit_Price"].iloc[2] == pytest.approx(96.8)
+
+
+def test_macd_divergence_buys_before_the_golden_cross_on_a_new_price_low():
+    import numpy as np
+    import pandas as pd
+    from analysis.patterns import detect_signals
+
+    # Rally, sharp drop (dead cross), slower slide to a lower low, then the rally that brings the golden cross.
+    closes = np.r_[np.linspace(80, 106, 40), np.linspace(104, 96, 6), [95.6, 95.3, 95.1, 94.9, 94.8],
+                   np.linspace(96, 108, 10), np.linspace(107, 90, 10)]
+    bars = pd.DataFrame({"Open": closes, "High": closes + 0.3, "Low": closes - 0.3, "Close": closes, "Volume": 1e6},
+                        index=pd.bdate_range("2024-01-01", periods=len(closes)))
+    signals = detect_signals(bars, "macd_divergence", macd_rise_days=2, macd_low_days=3, macd_wait_days=15)
+    hist = signals["MACD_Hist"]
+    buys = signals.index[signals["Signal_Up"]]
+    assert len(buys) >= 1
+    day = buys[0]
+    position = signals.index.get_loc(day)
+    # Bought while the histogram is still negative but rising, before the golden cross.
+    assert hist.iloc[position] < 0 and hist.iloc[position] > hist.iloc[position - 1] > hist.iloc[position - 2]
+    # The price low since the dead cross came after the histogram's low and at most 3 days before the buy.
+    assert signals["Low_Since_Cross"].iloc[position] == pytest.approx(bars["Low"].iloc[position - 3:position + 1].min())
+    assert not signals["Exit_Long"].iloc[position]
+    # The next dead cross after the golden cross is an exit.
+    golden = next(i for i in range(position, len(hist)) if hist.iloc[i] > 0)
+    dead = next(i for i in range(golden, len(hist)) if hist.iloc[i] < 0)
+    assert signals["Exit_Long"].iloc[dead]
+    assert not signals["Signal_Down"].any()
+
+
+def test_macd_divergence_sells_when_no_golden_cross_comes_in_time():
+    import numpy as np
+    import pandas as pd
+    from analysis.patterns import detect_macd_divergence
+
+    rng = np.random.default_rng(11)
+    closes = 100 * np.exp(np.cumsum(rng.normal(0.0003, 0.02, 800)))
+    bars = pd.DataFrame({"Open": closes, "High": closes * 1.01, "Low": closes * 0.99, "Close": closes, "Volume": 1e6},
+                        index=pd.bdate_range("2020-01-01", periods=len(closes)))
+    signals = detect_macd_divergence(bars, wait_days=3)
+    hist = signals["MACD_Hist"].to_numpy()
+    timed_out = 0
+    for position in np.flatnonzero(signals["Signal_Up"].to_numpy()):
+        later = position + 3
+        if later < len(hist) and (hist[position:later + 1] < 0).all():
+            assert signals["Exit_Long"].iloc[later]
+            timed_out += 1
+    assert timed_out
+    # A stricter divergence window gives fewer buys.
+    assert detect_macd_divergence(bars, low_days=0)["Signal_Up"].sum() < signals["Signal_Up"].sum()
