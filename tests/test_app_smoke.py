@@ -849,6 +849,10 @@ def test_macd_divergence_signal_rule(offline):
     assert not app.exception, app.exception
     assert any("within 20 days" in caption.value for caption in app.caption)
     assert any("Early MACD golden cross" in element.value for element in app.info)
+    spec = next(chart.proto.spec for chart in app.get("plotly_chart") if "Price, Indicators" in chart.proto.spec)
+    for label in ["MACD (12, 26, 9)", "Signal line", "Histogram (MACD - signal)", "Close vs entry (%)",
+                  "Lowest low since the dead cross"]:
+        assert label in spec, label
     open_tab(app, "Signal Analysis & Trade Plan")
     assert not app.exception, app.exception
     open_tab(app, "Validate")
@@ -1376,3 +1380,10 @@ def test_owner_value_and_textbook_dcf_side_by_side(offline, monkeypatch):
     app.number_input(key="model_NVDA_tb_terminal_growth").set_value(0.5)
     open_tab(app, "Valuation Model")
     assert dcf() < before[0] and owner() == before[1]
+
+
+def test_backtest_chart_shows_the_open_trade_vs_entry(offline):
+    app = open_tab(start_app(), "Backtest")
+    assert not app.exception, app.exception
+    spec = next(chart.proto.spec for chart in app.get("plotly_chart") if "Price, Indicators" in chart.proto.spec)
+    assert "Close vs entry (%)" in spec and "MACD (12, 26, 9)" not in spec

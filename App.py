@@ -8557,15 +8557,27 @@ def render_backtest(s):
         with st.expander("Optimization"):
             render_optimizer(price_df, s)
 
+    # Panels under the price: the rule's MACD (MACD rules), then the open trade's close versus its entry.
+    macd_panel = setup in ("macd_bollinger", "macd_divergence")
+    entry_panel = setup != "opening_bar"
+    extra_titles = ([f"{ticker} MACD (12, 26, 9)"] if macd_panel else []) + (
+        ["Open trade: close vs entry (%)"] if entry_panel else [])
+    extra = len(extra_titles)
+    ROW = {row: row + extra for row in range(2, 8)}
+    rows_total = 7 + extra
+    chart_height = BACKTEST_CHART_HEIGHT + 300 * extra
+    base_heights = [0.27, 0.11, 0.07, 0.14, 0.16, 0.13, 0.12]
+    row_heights = [base_heights[0]] + [0.09] * extra + base_heights[1:]
     fig = make_subplots(
-        rows=7,
+        rows=rows_total,
         cols=1,
         shared_xaxes=True,
         # Room under each panel for its legend and the next title; the day trade's price panel also has its
         # own time labels.
-        vertical_spacing=BACKTEST_PANEL_GAP_PX / BACKTEST_CHART_HEIGHT,
+        vertical_spacing=BACKTEST_PANEL_GAP_PX / chart_height,
         subplot_titles=(
             f"{ticker} Price, Indicators and Trade Signals",
+            *extra_titles,
             "Portfolio Equity Curve ($)",
             "Drawdown Profile (%)",
             f"{ticker} Quarterly and TTM EPS",
@@ -8573,9 +8585,10 @@ def render_backtest(s):
             f"{ticker} Trailing P/E and Estimate-Based P/E Proxy",
             "Market Benchmark Performance, Normalized to 100",
         ),
-        row_heights=[0.27, 0.11, 0.07, 0.14, 0.16, 0.13, 0.12],
+        row_heights=row_heights,
         specs=[
             [{"secondary_y": False}],
+            *[[{"secondary_y": False}] for _ in range(extra)],
             [{"secondary_y": False}],
             [{"secondary_y": False}],
             [{"secondary_y": True}],
@@ -8601,6 +8614,11 @@ def render_backtest(s):
         fig.add_trace(go.Scatter(x=df.index, y=rule_sma, name=f"SMA {s.macd_ma}", line=dict(color="orange", width=1.5)), row=1, col=1)
         for band, label in [(rule_sma + rule_band, "Upper band"), (rule_sma - rule_band, "Lower band")]:
             fig.add_trace(go.Scatter(x=df.index, y=band, name=label, line=dict(color="royalblue", width=1, dash="dot")), row=1, col=1)
+    if setup == "macd_divergence":
+        divergence = detect_signals(df, "macd_divergence", **s.signal_settings.detector_kwargs())
+        fig.add_trace(go.Scatter(x=df.index, y=divergence["Low_Since_Cross"], name="Lowest low since the dead cross",
+                                 line=dict(color="indianred", width=1, dash="dot"), connectgaps=False,
+                                 hovertemplate="Low since dead cross %{y:.2f}<extra></extra>"), row=1, col=1)
     if setup == "ma_rule":
         fig.add_trace(go.Scatter(x=df.index, y=df["Fast_MA"], name=f"{fast_type} {fast_period}", line=dict(color="orange", width=1.5)), row=1, col=1)
         fig.add_trace(go.Scatter(x=df.index, y=df["Slow_MA"], name=f"{slow_type} {slow_period}", line=dict(color="blue", width=1.5)), row=1, col=1)
@@ -8637,6 +8655,51 @@ def render_backtest(s):
                 "position<extra></extra>",
             ), row=1, col=1)
 
+    # Rows under the price: the rule's MACD and the open trade's close versus its entry.
+    panel_row = 2
+    if macd_panel:
+        rule_close = df["Close"]
+        macd_line = rule_close.ewm(span=12, adjust=False).mean() - rule_close.ewm(span=26, adjust=False).mean()
+        macd_signal = macd_line.ewm(span=9, adjust=False).mean()
+        macd_hist = macd_line - macd_signal
+        fig.add_trace(go.Bar(x=df.index, y=macd_hist, name="Histogram (MACD - signal)",
+                             marker_color=np.where(macd_hist >= 0, "seagreen", "indianred"), opacity=0.6,
+                             hovertemplate="Histogram %{y:.3f}<extra></extra>"), row=panel_row, col=1)
+        fig.add_trace(go.Scatter(x=df.index, y=macd_line, name="MACD", line=dict(color="royalblue", width=1.5),
+                                 hovertemplate="MACD %{y:.3f}<extra></extra>"), row=panel_row, col=1)
+        fig.add_trace(go.Scatter(x=df.index, y=macd_signal, name="Signal line", line=dict(color="darkorange", width=1.5),
+                                 hovertemplate="Signal %{y:.3f}<extra></extra>"), row=panel_row, col=1)
+        for marked, label, symbol, color in [(df["Buy_Signal"], "BUY", "triangle-up", "lime"),
+                                             (df["Sell_Signal"], "SELL", "triangle-down", "red")]:
+            points = macd_hist[marked.astype(bool)]
+            fig.add_trace(go.Scatter(x=points.index, y=points, mode="markers", name=f"{label} on the histogram",
+                                     marker=dict(symbol=symbol, size=10, color=color, line=dict(color="black", width=1)),
+                                     hovertemplate=f"{label}<br>Histogram %{{y:.3f}}<extra></extra>"),
+                          row=panel_row, col=1)
+        fig.add_hline(y=0, line_width=1, line_dash="dot", line_color="gray", row=panel_row, col=1)
+        fig.update_yaxes(title_text="MACD", row=panel_row, col=1)
+        panel_row += 1
+    if entry_panel:
+        entry_close = df["Close"].where(df["Buy_Signal"].astype(bool)).ffill()
+        holding = df["Raw_Position"].astype(bool) | df["Sell_Signal"].astype(bool)
+        exit_close = df["Exit_Price"].fillna(df["Close"]) if "Exit_Price" in df else df["Close"]
+        vs_entry = ((exit_close / entry_close - 1) * 100).where(holding)
+        fig.add_trace(go.Scatter(x=df.index, y=vs_entry, name="Close vs entry (%)", fill="tozeroy", connectgaps=False,
+                                 line=dict(color="slategray", width=1.2),
+                                 hovertemplate="Close vs entry %{y:+.2f}%<extra></extra>"), row=panel_row, col=1)
+        exits = vs_entry[df["Sell_Signal"].astype(bool)]
+        fig.add_trace(go.Scatter(x=exits.index, y=exits, mode="markers+text", name="Result at the sell (%)",
+                                 text=[f"{value:+.1f}%" for value in exits], textposition="top center",
+                                 textfont=dict(size=9), marker=dict(symbol="triangle-down", size=9, color="red"),
+                                 hovertemplate="Sold at %{y:+.2f}% vs entry<extra></extra>"), row=panel_row, col=1)
+        rule_stop = (s.macd_stop_pct if setup in ("macd_bollinger", "macd_divergence")
+                     else getattr(s, "day_stop_pct", 0.0) if setup == "day_breakout" else 0.0)
+        if rule_stop:
+            fig.add_hline(y=-rule_stop, line_width=1, line_dash="dash", line_color="indianred", row=panel_row, col=1,
+                          annotation_text=f"Stop -{rule_stop:g}%", annotation_position="bottom left")
+        fig.add_hline(y=0, line_width=1, line_dash="dot", line_color="gray", row=panel_row, col=1)
+        fig.update_yaxes(title_text="vs entry (%)", row=panel_row, col=1)
+
     # Row 4: quarterly and TTM EPS
     eps_trace_added = False
     eps_trace_definitions = [
@@ -8663,15 +8726,15 @@ def render_backtest(s):
                     line=dict(color=color, width=2, dash="dot" if "Estimate" in trace_name else "solid"),
                     marker=dict(size=7, color=color),
                 )
-            fig.add_trace(trace, row=4, col=1, secondary_y=use_secondary)
+            fig.add_trace(trace, row=ROW[4], col=1, secondary_y=use_secondary)
 
     if not eps_trace_added:
         fig.add_annotation(
-            x=0.5, y=0.5, xref="x domain", yref="y domain", row=4, col=1,
+            x=0.5, y=0.5, xref="x domain", yref="y domain", row=ROW[4], col=1,
             text="No quarterly EPS event falls within the selected display period",
             showarrow=False, font=dict(color="gray", size=12)
         )
-    fig.add_hline(y=0, line_width=1, line_dash="dot", line_color="gray", row=4, col=1, secondary_y=False)
+    fig.add_hline(y=0, line_width=1, line_dash="dot", line_color="gray", row=ROW[4], col=1, secondary_y=False)
 
     # Row 5: quarterly fundamentals   
     fundamentals_trace_added = False
@@ -8771,7 +8834,7 @@ def render_backtest(s):
                     "<extra></extra>"
                 ),
             ),
-            row=5,
+            row=ROW[5],
             col=1,
         )
 
@@ -8782,7 +8845,7 @@ def render_backtest(s):
             y=0.5,
             xref="x domain",
             yref="y domain",
-            row=5,
+            row=ROW[5],
             col=1,
             text=(
                 "Quarterly revenue, total expenses, "
@@ -8802,7 +8865,7 @@ def render_backtest(s):
         line_width=1,
         line_dash="dot",
         line_color="gray",
-        row=5,
+        row=ROW[5],
         col=1,
     )
 
@@ -8813,30 +8876,30 @@ def render_backtest(s):
     if not trailing_pe.empty:
         fig.add_trace(
             go.Scatter(x=trailing_pe.index, y=trailing_pe, mode="lines", name="Trailing P/E", line=dict(color="gold", width=2)),
-            row=6, col=1
+            row=ROW[6], col=1
         )
         median_value = trailing_pe.median()
         fig.add_hline(
             y=median_value, line_width=1, line_dash="dash", line_color="goldenrod",
             annotation_text=f"Median trailing P/E: {median_value:.1f}x",
-            annotation_position="top left", row=6, col=1
+            annotation_position="top left", row=ROW[6], col=1
         )
 
     if not estimate_based_pe.empty:
         fig.add_trace(
             go.Scatter(x=estimate_based_pe.index, y=estimate_based_pe, mode="lines", name="Estimate-Based P/E Proxy", line=dict(color="cyan", width=2, dash="dot")),
-            row=6, col=1
+            row=ROW[6], col=1
         )
         median_value = estimate_based_pe.median()
         fig.add_hline(
             y=median_value, line_width=1, line_dash="dash", line_color="darkcyan",
             annotation_text=f"Median estimate-based P/E: {median_value:.1f}x",
-            annotation_position="bottom left", row=6, col=1
+            annotation_position="bottom left", row=ROW[6], col=1
         )
 
     if trailing_pe.empty and estimate_based_pe.empty:
         fig.add_annotation(
-            x=0.5, y=0.5, xref="x domain", yref="y domain", row=6, col=1,
+            x=0.5, y=0.5, xref="x domain", yref="y domain", row=ROW[6], col=1,
             text="Insufficient historical EPS data to calculate P/E",
             showarrow=False, font=dict(color="gray", size=12)
         )
@@ -8850,23 +8913,23 @@ def render_backtest(s):
                 benchmark_trace_added = True
                 fig.add_trace(
                     go.Scatter(x=series.index, y=series, name=column, line=dict(color=color, width=2)),
-                    row=7, col=1
+                    row=ROW[7], col=1
                 )
 
     if not benchmark_trace_added:
         fig.add_annotation(
-            x=0.5, y=0.5, xref="x domain", yref="y domain", row=7, col=1,
+            x=0.5, y=0.5, xref="x domain", yref="y domain", row=ROW[7], col=1,
             text="Benchmark data is unavailable", showarrow=False,
             font=dict(color="gray", size=12)
         )
-    fig.add_hline(y=100, line_width=1, line_dash="dot", line_color="gray", row=7, col=1)
+    fig.add_hline(y=100, line_width=1, line_dash="dot", line_color="gray", row=ROW[7], col=1)
 
     # Row 2: equity
     fig.add_trace(
         go.Scatter(
             x=df.index, y=df["Equity"], name="Strategy Equity", line=dict(color="green", width=2),
             hovertemplate="Strategy Equity<br>Date: %{x|%Y-%m-%d}<br>Equity: $%{y:,.2f}<extra></extra>",
-        ), row=2, col=1
+        ), row=ROW[2], col=1
     )
 
     # Row 3: drawdown
@@ -8875,22 +8938,22 @@ def render_backtest(s):
             x=df.index, y=df["Drawdown"] * 100, name="Drawdown %", fill="tozeroy",
             line=dict(color="red", width=1),
             hovertemplate="Drawdown<br>Date: %{x|%Y-%m-%d}<br>Drawdown: %{y:.2f}%<extra></extra>",
-        ), row=3, col=1
+        ), row=ROW[3], col=1
     )
 
     fig.update_yaxes(title_text="Price", row=1, col=1)
-    fig.update_yaxes(title_text="Quarterly EPS", row=4, col=1, secondary_y=False)
-    fig.update_yaxes(title_text="TTM EPS", row=4, col=1, secondary_y=True)
-    fig.update_yaxes(title_text=fundamentals_axis_title, row=5, col=1)
-    fig.update_yaxes(title_text="P/E (x)", row=6, col=1)
-    fig.update_yaxes(title_text="Indexed", row=7, col=1)
-    fig.update_yaxes(title_text="Equity ($)", row=2, col=1)
-    fig.update_yaxes(title_text="DD (%)", row=3, col=1)
+    fig.update_yaxes(title_text="Quarterly EPS", row=ROW[4], col=1, secondary_y=False)
+    fig.update_yaxes(title_text="TTM EPS", row=ROW[4], col=1, secondary_y=True)
+    fig.update_yaxes(title_text=fundamentals_axis_title, row=ROW[5], col=1)
+    fig.update_yaxes(title_text="P/E (x)", row=ROW[6], col=1)
+    fig.update_yaxes(title_text="Indexed", row=ROW[7], col=1)
+    fig.update_yaxes(title_text="Equity ($)", row=ROW[2], col=1)
+    fig.update_yaxes(title_text="DD (%)", row=ROW[3], col=1)
 
     # Apply the exact same time range to every subplot.
     common_x_start = pd.Timestamp(df.index.min())
     common_x_end = pd.Timestamp(df.index.max())
-    for subplot_row in range(1, 8):
+    for subplot_row in range(1, rows_total + 1):
         fig.update_xaxes(
             range=[
                 common_x_start,
@@ -8928,13 +8991,13 @@ def render_backtest(s):
     chart_revision = hashlib.sha256(chart_state_text.encode("utf-8")).hexdigest()[:16]
 
     fig.update_layout(
-        height=BACKTEST_CHART_HEIGHT,
+        height=chart_height,
         margin=dict(l=20, r=70, t=50, b=20),
         showlegend=True,
         hovermode="x unified",
         barmode="group",
     )
-    legends_under_panels(fig, 7, BACKTEST_CHART_HEIGHT, dated_rows=(1,) if setup == "opening_bar" else ())
+    legends_under_panels(fig, rows_total, chart_height, dated_rows=(1,) if setup == "opening_bar" else ())
 
     show_chart(
         fig,
