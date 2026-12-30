@@ -150,3 +150,16 @@ def test_block_chart_hides_through_cycle_lines_when_unused(result):
     assert "Expected EPS (scenario-weighted)" in names
     assert not names & {"Through-cycle EPS", "Through-cycle EPS on (1 = yes)", "Past years' EPS, summed",
                         "Next year's EPS (risk-adjusted)"}
+
+
+def test_fair_value_change_chart_leads_with_the_earnings_part(result):
+    from analysis.model_diagram import fair_value_change_figure
+
+    fig = fair_value_change_figure(result, "TEST", 6)
+    names = [trace.name for trace in fig.data]
+    assert names == ["From earnings", "From P/E", "Fair value change", "Close change"]
+    assert "6 months" in fig.layout.title.text
+    total = np.array(fig.data[2].y, dtype=float)
+    parts = np.array(fig.data[0].y, dtype=float) + np.array(fig.data[1].y, dtype=float)
+    ok = np.isfinite(total)
+    assert ok.any() and np.allclose(total[ok], parts[ok])
