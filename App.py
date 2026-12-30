@@ -240,8 +240,10 @@ from analysis.valuation_model import (
     SCENARIOS as MODEL_SCENARIOS,
     SIGNALS as MODEL_SIGNALS,
     YIELD_MATURITIES,
+    FAIR_VALUE_CHANGE_MONTHS,
     case_table,
     case_table_changes,
+    fair_value_change,
     pe_table,
     pe_table_changes,
     clean_register,
@@ -264,6 +266,7 @@ from analysis.valuation_model import (
 from analysis.model_equations import EQUATIONS as MODEL_EQUATIONS, SYMBOLS as MODEL_SYMBOLS, stock_pay_haircut_per_share, worked_equations
 from analysis.model_diagram import (
     block_signals_figure,
+    fair_value_change_figure,
     guidance_figure,
     items_table,
     model_diagram,
@@ -6751,6 +6754,7 @@ def render_valuation_model():
             "The P/E anchors are trailing P/Es applied to next year's EPS, which favours a growing company: size the "
             "P/E deductions with that in mind, or switch the P/E basis to Forward under Multiple builder. ")
         + "An estimate from stated assumptions, not investment advice.")
+    render_fair_value_change(result, ticker)
     st.markdown(f"**{ticker} price against growth, gross margin and earnings**")
     show_chart(price_and_fundamentals_figure(result, ticker, mobile=MOBILE), width="stretch")
     guidance_chart = guidance_figure(guidance, inputs.quarters, ticker, mobile=MOBILE)
@@ -6773,6 +6777,36 @@ def render_valuation_model():
     render_market_check(result)
     render_rate_cases(result)
     render_model_register(result, tracked, candidates, ticker)
+
+
+def render_fair_value_change(result, ticker):
+    """The fair value's change over a rolling window, earnings part first, against the close's change."""
+
+    months = int(st.number_input("Fair value change window (months)", min_value=1, max_value=24,
+                                 value=FAIR_VALUE_CHANGE_MONTHS, step=1, key="model_fv_change_months"))
+    st.markdown(f"**{ticker} fair value change over {months} months against the close**")
+    change = fair_value_change(result["daily"], months).dropna(how="all")
+    if change.empty:
+        st.info(f"Not enough history for a {months}-month change yet.")
+        return
+    last = change.iloc[-1]
+    tiles = st.columns(4)
+    for tile, column, label in [(tiles[0], "from_earnings_pct", "From earnings"), (tiles[1], "from_pe_pct", "From P/E"),
+                                (tiles[2], "fair_value_change_pct", f"Fair value change {months}m"),
+                                (tiles[3], "close_change_pct", f"Close change {months}m")]:
+        value = float(last[column])
+        tile.metric(label, f"{value:+.1f}%" if np.isfinite(value) else "n/a")
+    show_chart(fair_value_change_figure(result, ticker, months, mobile=MOBILE), width="stretch")
+    caption(
+        f"Each day compares the risk-adjusted fair value and the close with their values {months} months earlier "
+        "(the last trading day on or before that date). "
+        "The fair value is the EPS basis times the risk-adjusted P/E, so its change splits exactly into two parts that add up. "
+        "From earnings = EPS now / EPS then - 1, the change at the old P/E (it includes the EPS rolling forward day by day). "
+        "From P/E = (EPS now / EPS then) x (P/E now / P/E then - 1), the rest, from rates, growth and the usual premium. "
+        "The usual premium follows the stock's own price, so part of the P/E part is the price moving the fair value. "
+        "In a 2026-12-29 study of 253 stocks, the level of the fair value told nothing about the later price, while the earnings part of its change did a little (about +3% over the next 6 months between the top and bottom ranks). "
+        "The P/E part told nothing. "
+        "An estimate from stated assumptions, not investment advice.")
 
 
 def quoted_next_earnings(symbol):

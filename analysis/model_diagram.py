@@ -12,7 +12,10 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from analysis.valuation_chart import legends_under_panels
-from analysis.valuation_model import BLOCKS, FORWARD_PARAMS, MODELLED, SCENARIOS, SIGNALS, latest_values, scenario_weights
+from analysis.valuation_model import (
+    BLOCKS, FAIR_VALUE_CHANGE_MONTHS, FORWARD_PARAMS, MODELLED, SCENARIOS, SIGNALS, fair_value_change, latest_values,
+    scenario_weights,
+)
 
 BLOCK_FILL = "rgba(65, 105, 225, 0.12)"
 BLOCK_LINE = "royalblue"
@@ -691,6 +694,53 @@ def price_and_fundamentals_figure(result, ticker="", mobile=False):
                     anchor="free", position=1.0, showgrid=False, range=[0, 105]),
         legend=dict(orientation="h", yanchor="top", y=-0.12, x=0, xanchor="left", entrywidth=0.5,
                     entrywidthmode="fraction", font=dict(size=small)))
+    return fig
+
+
+def fair_value_change_figure(result, ticker="", months=FAIR_VALUE_CHANGE_MONTHS, mobile=False):
+    """The risk-adjusted fair value's change over a rolling window, split into the part from earnings (shaded, first)
+    and the part from the P/E, against the close's change over the same window; dotted lines mark the releases."""
+
+    daily, quarterly = result["daily"], result["quarterly"]
+    change = fair_value_change(daily, months)
+    fig = go.Figure()
+    for column, label, style, extra in [
+            ("from_earnings_pct", "From earnings", dict(width=2.2, color="seagreen"),
+             dict(fill="tozeroy", fillcolor="rgba(46, 139, 87, 0.15)")),
+            ("from_pe_pct", "From P/E", dict(width=1.4, color="goldenrod"), {}),
+            ("fair_value_change_pct", "Fair value change", dict(width=1.4, color="royalblue", dash="dash"), {}),
+            ("close_change_pct", "Close change", dict(width=1.8, color="dimgray"), {})]:
+        fig.add_trace(go.Scatter(x=change.index, y=change[column], name=label, mode="lines", line=style,
+                                 hovertemplate=f"{label}: %{{y:+.1f}}%<extra></extra>", **extra))
+    fig.add_hline(y=0, line=dict(color="gray", width=1, dash="dot"))
+    if len(daily):
+        inside = quarterly.index[(quarterly.index >= daily.index[0]) & (quarterly.index <= daily.index[-1])]
+        fig.layout.shapes = list(fig.layout.shapes) + [
+            dict(type="line", x0=when, x1=when, y0=0, y1=1, xref="x", yref="paper", layer="below",
+                 line=dict(color="rgba(120, 120, 120, 0.35)", width=1, dash="dot")) for when in inside]
+    # A fair value that starts from a tiny EPS can change by thousands of % for months, which flattens every other
+    # day: the axis opens on the close's range and the usual earnings part (5th to 95th percentile), with 0 and
+    # today's values, and the hover shows anything beyond it.
+    y_range = None
+    close_change = change["close_change_pct"].dropna()
+    earnings = change["from_earnings_pct"].dropna()
+    if len(close_change) or len(earnings):
+        latest = change.dropna(how="all").iloc[-1].to_numpy(dtype=float)
+        bounds = [0.0, *latest[np.isfinite(latest)]]
+        if len(close_change):
+            bounds += [close_change.min(), close_change.max()]
+        if len(earnings):
+            bounds += [earnings.quantile(0.05), earnings.quantile(0.95)]
+        low, high = min(bounds), max(bounds)
+        pad = 0.1 * (high - low) if high > low else 10.0
+        y_range = [low - pad, high + pad]
+    small = 9 if mobile else 11
+    fig.update_layout(
+        height=400 if mobile else 440, hovermode="x unified", margin=dict(l=10, r=10, t=30, b=10),
+        title=dict(text=f"{ticker} fair value change over {int(months)} months, from earnings and from P/E, "
+                        f"against the close".strip(), font=dict(size=10 if mobile else 12), x=0, xanchor="left"),
+        yaxis=dict(title=None if mobile else dict(text="% change", font=dict(size=small)), ticksuffix="%", range=y_range),
+        legend=dict(orientation="h", yanchor="top", y=-0.12, x=0, xanchor="left", font=dict(size=small)))
     return fig
 
 

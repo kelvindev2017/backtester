@@ -2482,3 +2482,42 @@ def premium_warning(values, params):
         notes.append(f"The usual premium itself is {used:.1f}%, above {cap:g}%: for a while now the market has "
                      "priced this stock far below the model's earnings.")
     return " ".join(notes) or None
+
+
+FAIR_VALUE_CHANGE_MONTHS = 6    # Kelvin (2026-12-30): compare the fair value's 6-month change with the close's
+
+
+def fair_value_change(daily, months=FAIR_VALUE_CHANGE_MONTHS):
+    """The risk-adjusted fair value's change over the last ``months`` calendar months, split into the part from
+    earnings and the part from the P/E, next to the close's change over the same window (all in %).
+
+    The fair value is the EPS basis times the risk-adjusted P/E (model_price = held_eps x acceptable_pe), so with
+    E0, P0 at the window start (the last trading day on or before the same day ``months`` earlier) and E1, P1 now:
+    change = E1 P1 / (E0 P0) - 1 = (E1 / E0 - 1) + (E1 / E0) (P1 / P0 - 1). The first term ("from earnings")
+    is the change at the old P/E; the second ("from P/E") is the rest, so the two add up to the change exactly.
+    The earnings part includes the EPS basis rolling forward day by day. A 2026-12-29 study of 253 stocks found
+    that only the earnings part told anything about the later price; the P/E part, which follows the stock's own
+    price through the usual premium, did not."""
+
+    columns = ["fair_value_change_pct", "from_earnings_pct", "from_pe_pct", "close_change_pct"]
+    if daily is None or daily.empty or not {"held_eps", "acceptable_pe", "close"} <= set(daily.columns):
+        return pd.DataFrame(columns=columns, dtype=float)
+    index = pd.DatetimeIndex(daily.index)
+    eps = daily["held_eps"].astype(float).where(lambda s: s > 0).to_numpy()
+    pe = daily["acceptable_pe"].astype(float).where(lambda s: s > 0).to_numpy()
+    close = daily["close"].astype(float).where(lambda s: s > 0).to_numpy()
+    start = index.searchsorted(index - pd.DateOffset(months=int(months)), side="right") - 1
+    ok = start >= 0
+    take = np.where(ok, start, 0)
+
+    def then(values):
+        return np.where(ok, values[take], np.nan)
+
+    eps_ratio, pe_ratio = eps / then(eps), pe / then(pe)
+    out = pd.DataFrame({
+        "from_earnings_pct": (eps_ratio - 1) * 100,
+        "from_pe_pct": eps_ratio * (pe_ratio - 1) * 100,
+        "close_change_pct": (close / then(close) - 1) * 100,
+    }, index=daily.index)
+    out.insert(0, "fair_value_change_pct", out["from_earnings_pct"] + out["from_pe_pct"])
+    return out[columns]

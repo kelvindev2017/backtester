@@ -1225,3 +1225,30 @@ def test_surprises_compare_each_release_with_what_the_model_expected_before():
     table = surprise_table({"quarterly": out})
     assert list(table["Release"]) == ["2025-02-01", "2024-11-01", "2024-08-01", "2024-05-01"]
     assert table["Growth the model expected %"].iloc[2] == pytest.approx(11.0)
+
+
+def test_fair_value_change_splits_into_earnings_and_pe_parts_that_add_up():
+    from analysis.valuation_model import fair_value_change
+
+    index = pd.bdate_range("2024-01-01", "2025-12-31")
+    n = len(index)
+    daily = pd.DataFrame({"held_eps": np.linspace(2.0, 4.0, n), "acceptable_pe": np.linspace(20.0, 15.0, n),
+                          "close": np.linspace(40.0, 70.0, n)}, index=index)
+    daily["model_price"] = daily["held_eps"] * daily["acceptable_pe"]
+    change = fair_value_change(daily, 6)
+    # No value until a full window exists: the first day with a start on or before 6 months earlier.
+    assert change.loc[:"2024-06-30"].iloc[:-1]["fair_value_change_pct"].isna().any()
+    last, start = index[-1], index[index <= index[-1] - pd.DateOffset(months=6)][-1]
+    row = change.loc[last]
+    eps0, eps1 = daily.at[start, "held_eps"], daily.at[last, "held_eps"]
+    pe0, pe1 = daily.at[start, "acceptable_pe"], daily.at[last, "acceptable_pe"]
+    assert row["from_earnings_pct"] == pytest.approx((eps1 / eps0 - 1) * 100)
+    assert row["from_pe_pct"] == pytest.approx(eps1 / eps0 * (pe1 / pe0 - 1) * 100)
+    fv_change = (daily.at[last, "model_price"] / daily.at[start, "model_price"] - 1) * 100
+    assert row["fair_value_change_pct"] == pytest.approx(fv_change)
+    assert row["from_earnings_pct"] + row["from_pe_pct"] == pytest.approx(fv_change)
+    assert row["close_change_pct"] == pytest.approx((daily.at[last, "close"] / daily.at[start, "close"] - 1) * 100)
+    # A negative EPS basis gives no change rather than a sign flip.
+    daily.loc[index[-1], "held_eps"] = -1.0
+    assert np.isnan(fair_value_change(daily, 6).iloc[-1]["from_earnings_pct"])
+    assert fair_value_change(pd.DataFrame(), 6).empty
