@@ -739,7 +739,7 @@ def fair_value_change_figure(result, ticker="", months=FAIR_VALUE_CHANGE_MONTHS,
         height=400 if mobile else 440, hovermode="x unified", margin=dict(l=10, r=10, t=30, b=10),
         title=dict(text=f"{ticker} fair value change over {int(months)} months, from earnings and from P/E, "
                         f"against the close".strip(), font=dict(size=10 if mobile else 12), x=0, xanchor="left"),
-        yaxis=dict(title=None if mobile else dict(text="% change", font=dict(size=small)), ticksuffix="%", range=y_range),
+        yaxis=dict(title=None if mobile else dict(text="% change", font=dict(size=small)), ticksuffix="%", range=y_range, automargin=True),
         legend=dict(orientation="h", yanchor="top", y=-0.12, x=0, xanchor="left", font=dict(size=small)))
     return fig
 
